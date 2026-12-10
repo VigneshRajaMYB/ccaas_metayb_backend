@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { createOrm} from '../../db/index.js';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { refreshTokens, revokedTokens, userDepartmentMapping, userRoleMapping, users } from '../../db/schema.js';
+// import { createOrm} from '../../db/index.js';
+// import { drizzle } from 'drizzle-orm/node-postgres';
+// import { refreshTokens, revokedTokens, userDepartmentMapping, userRoleMapping, users } from '../../db/schema.js';
+import { createOrm, refreshTokens, revokedTokens, userDepartmentMapping, userRoleMapping, users } from '../../db/index.js';
 
 export function createAuthRepo(db) {
   const orm = createOrm(db);
