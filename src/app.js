@@ -8,6 +8,7 @@ import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fast
 import { z } from 'zod';
 import { createAuthRepo } from './modules/auth/auth.repo.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
+import { knowledgeRoutes } from './modules/knowledge/knowledge.routes.js';
 
 export const DEFAULT_RATE_LIMIT = { timeWindow: '15 minutes', max: 100, loginMax: 5 };
 
@@ -41,7 +42,7 @@ export function buildApp({
     openapi: {
       openapi: '3.1.0',
       info: { title: 'CCaaS Metayb API', version: '1.0.0' },
-      tags: [{ name: 'Health' }, { name: 'Auth' }],
+      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'Knowledge' }],
       components: {
         securitySchemes: {
           bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
@@ -103,6 +104,7 @@ export function buildApp({
     });
   });
 
-  app.register(authRoutes, { prefix: '/api/auth', db, rateLimit: rateLimitConfig });
+  app.register(authRoutes, { prefix: '/api/auth', db });
+  app.register(knowledgeRoutes, { prefix: '/api/knowledge', db, knowledgeClients });
   return app;
 }
