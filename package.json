@@ -1,0 +1,32 @@
+{
+  "name": "ccaas-metayb-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.js",
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "node scripts/migrate.js",
+    "db:push": "drizzle-kit push",
+    "db:seed": "node scripts/seed.js",
+    "db:studio": "drizzle-kit studio"
+  },
+  "dependencies": {
+    "@fastify/jwt": "^10.0.0",
+    "@fastify/swagger": "^9.0.0",
+    "@fastify/swagger-ui": "^5.0.0",
+    "drizzle-orm": "^0.45.4",
+    "fastify": "^5.0.0",
+    "fastify-type-provider-zod": "^6.0.0",
+    "pg": "^8.0.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.11"
+  }
+}

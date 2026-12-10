@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: ccaas-metayb-backend
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_IP
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_DATABASE
+        sync: false
+      - key: DB_DIALECT
+        value: postgres
+      - key: DB_SSL_REQUIRED
+        value: "true"
+      - key: JWT_SECRET
+        generateValue: true
