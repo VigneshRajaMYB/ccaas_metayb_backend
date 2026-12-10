@@ -21,6 +21,7 @@ export function buildApp({
   rateLimit: rateLimitConfig = DEFAULT_RATE_LIMIT,
   knowledgeClients,
   logger = true,
+  knowledgeClients,
 }) {
   // trustProxy makes request.ip the real client IP behind a proxy (e.g. Render).
   const app = Fastify({ logger, trustProxy });
@@ -106,7 +107,7 @@ export function buildApp({
     });
   });
 
-  app.register(authRoutes, { prefix: '/api/auth', db });
+  app.register(authRoutes, { prefix: '/api/auth', db, rateLimit: rateLimitConfig });
   app.register(knowledgeRoutes, { prefix: '/api/knowledge', db, knowledgeClients });
   app.register(livekitRoutes, { prefix: '/api/livekit' });
   return app;
