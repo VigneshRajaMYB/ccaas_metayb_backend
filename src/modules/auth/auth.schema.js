@@ -5,6 +5,12 @@ export const credentialsSchema = z.strictObject({
   password: z.string().min(12).max(128).meta({ format: 'password', writeOnly: true }),
 });
 
+// Login only checks that a password was supplied; strength rules apply at registration.
+export const loginSchema = z.strictObject({
+  email: z.email().max(254),
+  password: z.string().min(1).max(128).meta({ format: 'password', writeOnly: true }),
+});
+
 export const registerSchema = credentialsSchema.extend({
   roleId: z.int().positive(),
   departmentId: z.int().positive(),
@@ -16,10 +22,17 @@ export const userSchema = z.object({
   createdAt: z.iso.datetime(),
 });
 
+export const authUserSchema = userSchema.extend({
+  role: z.string().nullable(),
+  roleId: z.int().nullable(),
+  department: z.string().nullable(),
+  departmentId: z.int().nullable(),
+});
+
 export const loginResponseSchema = z.object({
   accessToken: z.string(),
   refreshToken: z.string(),
-  user: userSchema,
+  user: authUserSchema,
 });
 
 export const refreshRequestSchema = z.strictObject({

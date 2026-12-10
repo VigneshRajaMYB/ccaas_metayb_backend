@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 // import { createOrm} from '../../db/index.js';
 // import { drizzle } from 'drizzle-orm/node-postgres';
 // import { refreshTokens, revokedTokens, userDepartmentMapping, userRoleMapping, users } from '../../db/schema.js';
-import { createOrm, refreshTokens, revokedTokens, userDepartmentMapping, userRoleMapping, users } from '../../db/index.js';
+import {
+  createOrm,
+  departmentMaster,
+  refreshTokens,
+  revokedTokens,
+  roleMaster,
+  userDepartmentMapping,
+  userRoleMapping,
+  users,
+} from '../../db/index.js';
 
 export function createAuthRepo(db) {
   const orm = createOrm(db);
@@ -27,6 +36,37 @@ export function createAuthRepo(db) {
     async findUserByEmail(email) {
       const [user] = await orm.select().from(users).where(eq(users.email, email)).limit(1);
       return user;
+    },
+
+    async findUserById(id) {
+      const [user] = await orm.select().from(users).where(eq(users.id, id)).limit(1);
+      return user;
+    },
+
+    async findUserAccess(userId) {
+      const [role] = await orm
+        .select({ id: roleMaster.id, name: roleMaster.role_name })
+        .from(userRoleMapping)
+        .innerJoin(roleMaster, eq(roleMaster.id, userRoleMapping.role_id))
+        .where(and(
+          eq(userRoleMapping.user_id, userId),
+          eq(userRoleMapping.active, true),
+          eq(roleMaster.active, true),
+        ))
+        .limit(1);
+
+      const [department] = await orm
+        .select({ id: departmentMaster.id, name: departmentMaster.name })
+        .from(userDepartmentMapping)
+        .innerJoin(departmentMaster, eq(departmentMaster.id, userDepartmentMapping.department_id))
+        .where(and(
+          eq(userDepartmentMapping.user_id, userId),
+          eq(userDepartmentMapping.active, true),
+          eq(departmentMaster.active, true),
+        ))
+        .limit(1);
+
+      return { role, department };
     },
 
     async revokeToken({ jti, expiresAt }) {

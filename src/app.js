@@ -1,4 +1,6 @@
+import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify from 'fastify';
@@ -7,10 +9,33 @@ import { z } from 'zod';
 import { createAuthRepo } from './modules/auth/auth.repo.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 
-export function buildApp({ db, jwtSecret, logger = true }) {
-  const app = Fastify({ logger });
+export const DEFAULT_RATE_LIMIT = { timeWindow: '15 minutes', max: 100, loginMax: 5 };
+
+export function buildApp({
+  db,
+  jwtSecret,
+  corsOrigins = [],
+  trustProxy = false,
+  rateLimit: rateLimitConfig = DEFAULT_RATE_LIMIT,
+  logger = true,
+}) {
+  // trustProxy makes request.ip the real client IP behind a proxy (e.g. Render).
+  const app = Fastify({ logger, trustProxy });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  app.register(cors, {
+    origin: corsOrigins,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
+  });
+
+  // Per-IP limit on every route; stricter per-route limits (e.g. login) override it.
+  app.register(rateLimit, {
+    global: true,
+    max: rateLimitConfig.max,
+    timeWindow: rateLimitConfig.timeWindow,
+  });
 
   app.register(swagger, {
     openapi: {
@@ -78,6 +103,6 @@ export function buildApp({ db, jwtSecret, logger = true }) {
     });
   });
 
-  app.register(authRoutes, { prefix: '/api/auth', db });
+  app.register(authRoutes, { prefix: '/api/auth', db, rateLimit: rateLimitConfig });
   return app;
 }

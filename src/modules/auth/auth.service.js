@@ -4,6 +4,16 @@ function publicUser(user) {
   return { id: user.id, email: user.email, createdAt: user.created_at.toISOString() };
 }
 
+function authUser(user, { role, department }) {
+  return {
+    ...publicUser(user),
+    role: role?.name ? role.name.toUpperCase() : null,
+    roleId: role?.id ?? null,
+    department: department?.name ?? null,
+    departmentId: department?.id ?? null,
+  };
+}
+
 export function createAuthService(repo) {
   return {
     async register({ email, password, roleId, departmentId }) {
@@ -26,7 +36,13 @@ export function createAuthService(repo) {
       if (!user || !passwordMatches) {
         throw Object.assign(new Error('Invalid email or password'), { statusCode: 401 });
       }
-      return publicUser(user);
+      return authUser(user, await repo.findUserAccess(user.id));
+    },
+
+    async getProfile(userId) {
+      const user = await repo.findUserById(userId);
+      if (!user) throw Object.assign(new Error('User not found'), { statusCode: 401 });
+      return authUser(user, await repo.findUserAccess(user.id));
     },
 
     async logout({ jti, expiresAt, refreshJti }) {

@@ -3,9 +3,9 @@ import { createDbPool } from './config/db.js';
 import { readServerConfig } from './config/server.js';
 
 async function start() {
-  const { host, port, jwtSecret } = readServerConfig();
+  const { host, port, ...appConfig } = readServerConfig();
   const db = createDbPool();
-  const app = buildApp({ db, jwtSecret });
+  const app = buildApp({ db, ...appConfig });
 
   db.on('error', (error) => app.log.error({ err: error }, 'Idle database connection failed'));
   app.addHook('onClose', async () => db.end());
