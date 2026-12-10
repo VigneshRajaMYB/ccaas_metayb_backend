@@ -1,0 +1,24 @@
+import { z } from 'zod';
+
+export const credentialsSchema = z.strictObject({
+  email: z.email().max(254),
+  password: z.string().min(12).max(128).meta({ format: 'password', writeOnly: true }),
+});
+
+export const userSchema = z.object({
+  id: z.uuid(),
+  email: z.email(),
+  createdAt: z.iso.datetime(),
+});
+
+export const loginResponseSchema = z.object({
+  accessToken: z.string(),
+  user: userSchema,
+});
+
+export const errorSchema = z.object({
+  statusCode: z.number().int(),
+  code: z.string().optional(),
+  error: z.string(),
+  message: z.string(),
+});
