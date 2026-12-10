@@ -1,4 +1,6 @@
+import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify from 'fastify';
@@ -6,17 +8,41 @@ import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fast
 import { z } from 'zod';
 import { createAuthRepo } from './modules/auth/auth.repo.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
+import { knowledgeRoutes } from './modules/knowledge/knowledge.routes.js';
 
-export function buildApp({ db, jwtSecret, logger = true }) {
-  const app = Fastify({ logger });
+export const DEFAULT_RATE_LIMIT = { timeWindow: '15 minutes', max: 100, loginMax: 5 };
+
+export function buildApp({
+  db,
+  jwtSecret,
+  corsOrigins = [],
+  trustProxy = false,
+  rateLimit: rateLimitConfig = DEFAULT_RATE_LIMIT,
+  logger = true,
+}) {
+  // trustProxy makes request.ip the real client IP behind a proxy (e.g. Render).
+  const app = Fastify({ logger, trustProxy });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  app.register(cors, {
+    origin: corsOrigins,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
+  });
+
+  // Per-IP limit on every route; stricter per-route limits (e.g. login) override it.
+  app.register(rateLimit, {
+    global: true,
+    max: rateLimitConfig.max,
+    timeWindow: rateLimitConfig.timeWindow,
+  });
 
   app.register(swagger, {
     openapi: {
       openapi: '3.1.0',
       info: { title: 'CCaaS Metayb API', version: '1.0.0' },
-      tags: [{ name: 'Health' }, { name: 'Auth' }],
+      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'Knowledge' }],
       components: {
         securitySchemes: {
           bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
@@ -79,5 +105,6 @@ export function buildApp({ db, jwtSecret, logger = true }) {
   });
 
   app.register(authRoutes, { prefix: '/api/auth', db });
+  app.register(knowledgeRoutes, { prefix: '/api/knowledge', db, knowledgeClients });
   return app;
 }

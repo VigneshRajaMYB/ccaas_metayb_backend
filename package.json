@@ -17,9 +17,12 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
+    "@fastify/cors": "^11.4.3",
     "@fastify/jwt": "^10.0.0",
+    "@fastify/rate-limit": "^11.3.0",
     "@fastify/swagger": "^9.0.0",
     "@fastify/swagger-ui": "^5.0.0",
+    "@huggingface/transformers": "^4.3.2",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.0.0",
     "fastify-type-provider-zod": "^6.0.0",
