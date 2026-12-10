@@ -6,8 +6,9 @@ import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fast
 import { z } from 'zod';
 import { createAuthRepo } from './modules/auth/auth.repo.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
+import { knowledgeRoutes } from './modules/knowledge/knowledge.routes.js';
 
-export function buildApp({ db, jwtSecret, logger = true }) {
+export function buildApp({ db, jwtSecret, logger = true, knowledgeClients }) {
   const app = Fastify({ logger });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
@@ -16,7 +17,7 @@ export function buildApp({ db, jwtSecret, logger = true }) {
     openapi: {
       openapi: '3.1.0',
       info: { title: 'CCaaS Metayb API', version: '1.0.0' },
-      tags: [{ name: 'Health' }, { name: 'Auth' }],
+      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'Knowledge' }],
       components: {
         securitySchemes: {
           bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
@@ -79,5 +80,6 @@ export function buildApp({ db, jwtSecret, logger = true }) {
   });
 
   app.register(authRoutes, { prefix: '/api/auth', db });
+  app.register(knowledgeRoutes, { prefix: '/api/knowledge', db, knowledgeClients });
   return app;
 }
