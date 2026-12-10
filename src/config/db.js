@@ -12,10 +12,12 @@ const dbEnv = z.object({
   DB_DIALECT: z.literal('postgres').default('postgres'),
   DB_SSL_REQUIRED: z.enum(['true', 'false']).default('false'),
   DB_SSL_CA_CERT: z.string().min(1).optional(),
+  DB_SSL_CA: z.string().min(1).optional(),
 });
 
 export function readDbConfig() {
   const config = dbEnv.parse(process.env);
+  const caCertPath = config.DB_SSL_CA_CERT ?? config.DB_SSL_CA;
   return {
     user: config.DB_USER,
     password: config.DB_PASSWORD,
@@ -23,7 +25,7 @@ export function readDbConfig() {
     port: config.DB_PORT,
     database: config.DB_DATABASE,
     ssl: config.DB_SSL_REQUIRED === 'true'
-      ? (config.DB_SSL_CA_CERT ? { ca: readFileSync(config.DB_SSL_CA_CERT, 'utf8') } : true)
+      ? (caCertPath ? { ca: readFileSync(caCertPath, 'utf8') } : true)
       : false,
   };
 }

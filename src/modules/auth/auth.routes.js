@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createAuthRepo } from './auth.repo.js';
 import {
-  credentialsSchema,
+  authUserSchema,
   errorSchema,
   loginResponseSchema,
+  loginSchema,
   logoutSchema,
   refreshRequestSchema,
   refreshResponseSchema,
@@ -15,7 +16,7 @@ import { createAuthService } from './auth.service.js';
 const REFRESH_TOKEN_EXPIRES_IN = '7d';
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export async function authRoutes(app, { db }) {
+export async function authRoutes(app, { db, rateLimit }) {
   const auth = createAuthService(createAuthRepo(db));
 
   async function issueTokens(reply, userId) {
@@ -48,11 +49,21 @@ export async function authRoutes(app, { db }) {
   });
 
   app.post('/login', {
+    config: {
+      // Brute-force protection: limit attempts per IP + email. Runs at preHandler
+      // so the parsed body (email) is available to build the key.
+      rateLimit: {
+        max: rateLimit.loginMax,
+        timeWindow: rateLimit.timeWindow,
+        hook: 'preHandler',
+        keyGenerator: (request) => `login:${request.ip}:${String(request.body?.email ?? '').toLowerCase()}`,
+      },
+    },
     schema: {
       tags: ['Auth'],
       summary: 'Sign in and get an access token',
-      body: credentialsSchema,
-      response: { 200: loginResponseSchema, 400: errorSchema, 401: errorSchema },
+      body: loginSchema,
+      response: { 200: loginResponseSchema, 400: errorSchema, 401: errorSchema, 429: errorSchema },
     },
   }, async (request, reply) => {
     const user = await auth.login(request.body);
@@ -81,6 +92,16 @@ export async function authRoutes(app, { db }) {
     const { userId } = await auth.refresh({ jti: payload.jti });
     return issueTokens(reply, userId);
   });
+
+  app.get('/me', {
+    preHandler: app.authenticate,
+    schema: {
+      tags: ['Auth'],
+      summary: 'Get the signed-in user with role and department',
+      security: [{ bearerAuth: [] }],
+      response: { 200: authUserSchema, 401: errorSchema },
+    },
+  }, async (request) => auth.getProfile(request.user.sub));
 
   app.post('/logout', {
     preHandler: app.authenticate,

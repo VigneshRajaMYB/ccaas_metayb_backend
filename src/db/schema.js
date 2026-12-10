@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, integer, pgTable, serial, text, timestamp, uuid, varchar } from 'drizzle-orm/pg-core';
+import { boolean, integer, pgTable, serial, text, timestamp, uuid, varchar, vector } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey(),
@@ -79,3 +79,54 @@ export const refreshTokens = pgTable('refresh_tokens', {
   revoked_at: timestamp('revoked_at', { withTimezone: true }),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const knowledgeSources = pgTable('knowledge_sources', {
+  id: uuid('id').primaryKey(),
+  department_id: integer('department_id').notNull().references(() => departmentMaster.id),
+  created_by: uuid('created_by').references(() => users.id),
+  root_url: text('root_url').notNull(),
+  status: varchar('status', { length: 32 }).notNull().default('pending'),
+  max_pages: integer('max_pages').notNull().default(50),
+  max_depth: integer('max_depth').notNull().default(2),
+  pages_crawled: integer('pages_crawled').notNull().default(0),
+  chunks_count: integer('chunks_count').notNull().default(0),
+  error_message: text('error_message'),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const knowledgeChunks = pgTable('knowledge_chunks', {
+  id: uuid('id').primaryKey(),
+  source_id: uuid('source_id').notNull().references(() => knowledgeSources.id, { onDelete: 'cascade' }),
+  department_id: integer('department_id').notNull().references(() => departmentMaster.id),
+  page_url: text('page_url').notNull(),
+  page_title: varchar('page_title', { length: 500 }),
+  chunk_index: integer('chunk_index').notNull(),
+  content: text('content').notNull(),
+  token_estimate: integer('token_estimate').notNull(),
+  embedding: vector('embedding', { dimensions: 384 }).notNull(),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const knowledgeSourcesRelations = relations(knowledgeSources, ({ one, many }) => ({
+  department: one(departmentMaster, {
+    fields: [knowledgeSources.department_id],
+    references: [departmentMaster.id],
+  }),
+  creator: one(users, {
+    fields: [knowledgeSources.created_by],
+    references: [users.id],
+  }),
+  chunks: many(knowledgeChunks),
+}));
+
+export const knowledgeChunksRelations = relations(knowledgeChunks, ({ one }) => ({
+  source: one(knowledgeSources, {
+    fields: [knowledgeChunks.source_id],
+    references: [knowledgeSources.id],
+  }),
+  department: one(departmentMaster, {
+    fields: [knowledgeChunks.department_id],
+    references: [departmentMaster.id],
+  }),
+}));
