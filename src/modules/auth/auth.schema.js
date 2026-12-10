@@ -18,8 +18,22 @@ export const userSchema = z.object({
 
 export const loginResponseSchema = z.object({
   accessToken: z.string(),
+  refreshToken: z.string(),
   user: userSchema,
 });
+
+export const refreshRequestSchema = z.strictObject({
+  refreshToken: z.string().min(1),
+});
+
+export const refreshResponseSchema = z.object({
+  accessToken: z.string(),
+  refreshToken: z.string(),
+});
+
+export const logoutSchema = z.strictObject({
+  refreshToken: z.string().min(1).optional(),
+}).nullable();
 
 export const errorSchema = z.object({
   statusCode: z.number().int(),
