@@ -1,9 +1,39 @@
+import { randomUUID } from 'node:crypto';
 import { createAuthRepo } from './auth.repo.js';
-import { credentialsSchema, errorSchema, loginResponseSchema, registerSchema, userSchema } from './auth.schema.js';
+import {
+  credentialsSchema,
+  errorSchema,
+  loginResponseSchema,
+  logoutSchema,
+  refreshRequestSchema,
+  refreshResponseSchema,
+  registerSchema,
+  userSchema,
+} from './auth.schema.js';
 import { createAuthService } from './auth.service.js';
+
+const REFRESH_TOKEN_EXPIRES_IN = '7d';
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export async function authRoutes(app, { db }) {
   const auth = createAuthService(createAuthRepo(db));
+
+  async function issueTokens(reply, userId) {
+    const accessToken = await reply.jwtSign({ sub: userId, jti: randomUUID(), typ: 'access' });
+
+    const refreshJti = randomUUID();
+    const refreshToken = await reply.jwtSign(
+      { sub: userId, jti: refreshJti, typ: 'refresh' },
+      { expiresIn: REFRESH_TOKEN_EXPIRES_IN }
+    );
+    await auth.saveRefreshToken({
+      jti: refreshJti,
+      userId,
+      expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
+    });
+
+    return { accessToken, refreshToken };
+  }
 
   app.post('/register', {
     schema: {
@@ -26,7 +56,49 @@ export async function authRoutes(app, { db }) {
     },
   }, async (request, reply) => {
     const user = await auth.login(request.body);
-    const accessToken = await reply.jwtSign({ sub: user.id });
-    return { accessToken, user };
+    const { accessToken, refreshToken } = await issueTokens(reply, user.id);
+    return { accessToken, refreshToken, user };
+  });
+
+  app.post('/refresh', {
+    schema: {
+      tags: ['Auth'],
+      summary: 'Exchange a refresh token for a new access and refresh token',
+      body: refreshRequestSchema,
+      response: { 200: refreshResponseSchema, 401: errorSchema },
+    },
+  }, async (request, reply) => {
+    let payload;
+    try {
+      payload = await app.jwt.verify(request.body.refreshToken);
+    } catch {
+      throw Object.assign(new Error('Invalid or expired refresh token'), { statusCode: 401 });
+    }
+    if (payload.typ !== 'refresh') {
+      throw Object.assign(new Error('Invalid or expired refresh token'), { statusCode: 401 });
+    }
+
+    const { userId } = await auth.refresh({ jti: payload.jti });
+    return issueTokens(reply, userId);
+  });
+
+  app.post('/logout', {
+    preHandler: app.authenticate,
+    schema: {
+      tags: ['Auth'],
+      summary: 'Revoke the current access token, and the refresh token if provided',
+      security: [{ bearerAuth: [] }],
+      body: logoutSchema,
+      response: { 401: errorSchema },
+    },
+  }, async (request, reply) => {
+    await auth.logout({
+      jti: request.user.jti,
+      expiresAt: new Date(request.user.exp * 1000),
+      refreshJti: request.body?.refreshToken
+        ? (await app.jwt.verify(request.body.refreshToken)).jti
+        : undefined,
+    });
+    return reply.code(204).send();
   });
 }

@@ -66,3 +66,16 @@ export const userDepartmentMappingRelations = relations(userDepartmentMapping, (
   user: one(users, { fields: [userDepartmentMapping.user_id], references: [users.id] }),
   department: one(departmentMaster, { fields: [userDepartmentMapping.department_id], references: [departmentMaster.id] }),
 }));
+export const revokedTokens = pgTable('revoked_tokens', {
+  jti: uuid('jti').primaryKey(),
+  expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const refreshTokens = pgTable('refresh_tokens', {
+  jti: uuid('jti').primaryKey(),
+  user_id: uuid('user_id').notNull().references(() => users.id),
+  expires_at: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revoked_at: timestamp('revoked_at', { withTimezone: true }),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

@@ -28,5 +28,26 @@ export function createAuthService(repo) {
       }
       return publicUser(user);
     },
+
+    async logout({ jti, expiresAt, refreshJti }) {
+      await repo.revokeToken({ jti, expiresAt });
+      if (refreshJti) await repo.revokeRefreshToken(refreshJti);
+    },
+
+    async saveRefreshToken({ jti, userId, expiresAt }) {
+      await repo.saveRefreshToken({ jti, userId, expiresAt });
+    },
+
+    async refresh({ jti }) {
+      const token = await repo.findRefreshToken(jti);
+      const isValid = token && !token.revoked_at && token.expires_at > new Date();
+
+      if (!isValid) {
+        throw Object.assign(new Error('Invalid or expired refresh token'), { statusCode: 401 });
+      }
+
+      await repo.revokeRefreshToken(jti);
+      return { userId: token.user_id };
+    },
   };
 }

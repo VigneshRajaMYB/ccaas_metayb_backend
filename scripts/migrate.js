@@ -7,6 +7,8 @@ const migrations = [
   '../migrations/003_create_department_master.sql',
   '../migrations/004_create_user_role_mapping.sql',
   '../migrations/005_create_user_department_mapping.sql',
+  '../migrations/006_create_revoked_tokens.sql',
+  '../migrations/007_create_refresh_tokens.sql',
 ];
 const db = createDbPool();
 
