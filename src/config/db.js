@@ -12,15 +12,22 @@ const dbEnv = z.object({
   DB_SSL_REQUIRED: z.enum(['true', 'false']).default('false'),
 });
 
-export function createDbPool() {
+export function readDbConfig() {
   const config = dbEnv.parse(process.env);
-  return new pg.Pool({
+  return {
     user: config.DB_USER,
     password: config.DB_PASSWORD,
     host: config.DB_IP,
     port: config.DB_PORT,
     database: config.DB_DATABASE,
     ssl: config.DB_SSL_REQUIRED === 'true',
-    connectionTimeoutMillis: 5000,
+  };
+}
+
+export function createDbPool() {
+  const config = readDbConfig();
+  return new pg.Pool({
+    ...config,
+    connectionTimeoutMillis: 15000,
   });
 }

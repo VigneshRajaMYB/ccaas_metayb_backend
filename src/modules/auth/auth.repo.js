@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { userDepartmentMapping, userRoleMapping, users } from '../../db/schema.js';
+import { createOrm, userDepartmentMapping, userRoleMapping, users } from '../../db/index.js';
 
 export function createAuthRepo(db) {
-  const orm = drizzle(db);
+  const orm = createOrm(db);
   return {
     async createUser({ email, passwordHash, roleId, departmentId }) {
       return orm.transaction(async (tx) => {

@@ -1,9 +1,4 @@
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { promisify } from 'node:util';
-
-const deriveKey = promisify(scrypt);
-const keyLength = 64;
-const dummyHash = `${randomBytes(16).toString('hex')}:${Buffer.alloc(keyLength).toString('hex')}`;
+import { hashPassword, verifyPassword } from './password.js';
 
 function publicUser(user) {
   return { id: user.id, email: user.email, createdAt: user.created_at.toISOString() };
@@ -12,11 +7,10 @@ function publicUser(user) {
 export function createAuthService(repo) {
   return {
     async register({ email, password, roleId, departmentId }) {
-      const salt = randomBytes(16).toString('hex');
-      const key = await deriveKey(password, salt, keyLength);
+      const passwordHash = await hashPassword(password);
       const user = await repo.createUser({
         email: email.toLowerCase(),
-        passwordHash: `${salt}:${key.toString('hex')}`,
+        passwordHash,
         roleId,
         departmentId,
       });
@@ -27,9 +21,7 @@ export function createAuthService(repo) {
 
     async login({ email, password }) {
       const user = await repo.findUserByEmail(email.toLowerCase());
-      const [salt, storedKey] = (user?.password_hash ?? dummyHash).split(':');
-      const key = await deriveKey(password, salt, keyLength);
-      const passwordMatches = timingSafeEqual(key, Buffer.from(storedKey, 'hex'));
+      const passwordMatches = await verifyPassword(password, user?.password_hash);
 
       if (!user || !passwordMatches) {
         throw Object.assign(new Error('Invalid email or password'), { statusCode: 401 });

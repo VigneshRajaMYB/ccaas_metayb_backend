@@ -1,3 +1,4 @@
+import { relations } from 'drizzle-orm';
 import { boolean, integer, pgTable, serial, text, timestamp, uuid, varchar } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -42,3 +43,26 @@ export const userDepartmentMapping = pgTable('user_department_mapping', {
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const usersRelations = relations(users, ({ many }) => ({
+  roleMappings: many(userRoleMapping),
+  departmentMappings: many(userDepartmentMapping),
+}));
+
+export const roleMasterRelations = relations(roleMaster, ({ many }) => ({
+  userMappings: many(userRoleMapping),
+}));
+
+export const departmentMasterRelations = relations(departmentMaster, ({ many }) => ({
+  userMappings: many(userDepartmentMapping),
+}));
+
+export const userRoleMappingRelations = relations(userRoleMapping, ({ one }) => ({
+  user: one(users, { fields: [userRoleMapping.user_id], references: [users.id] }),
+  role: one(roleMaster, { fields: [userRoleMapping.role_id], references: [roleMaster.id] }),
+}));
+
+export const userDepartmentMappingRelations = relations(userDepartmentMapping, ({ one }) => ({
+  user: one(users, { fields: [userDepartmentMapping.user_id], references: [users.id] }),
+  department: one(departmentMaster, { fields: [userDepartmentMapping.department_id], references: [departmentMaster.id] }),
+}));
