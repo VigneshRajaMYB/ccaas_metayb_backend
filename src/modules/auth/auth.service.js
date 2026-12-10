@@ -11,12 +11,14 @@ function publicUser(user) {
 
 export function createAuthService(repo) {
   return {
-    async register({ email, password }) {
+    async register({ email, password, roleId, departmentId }) {
       const salt = randomBytes(16).toString('hex');
       const key = await deriveKey(password, salt, keyLength);
       const user = await repo.createUser({
         email: email.toLowerCase(),
         passwordHash: `${salt}:${key.toString('hex')}`,
+        roleId,
+        departmentId,
       });
 
       if (!user) throw Object.assign(new Error('Email is already registered'), { statusCode: 409 });

@@ -5,6 +5,11 @@ export const credentialsSchema = z.strictObject({
   password: z.string().min(12).max(128).meta({ format: 'password', writeOnly: true }),
 });
 
+export const registerSchema = credentialsSchema.extend({
+  roleId: z.int().positive(),
+  departmentId: z.int().positive(),
+});
+
 export const userSchema = z.object({
   id: z.uuid(),
   email: z.email(),

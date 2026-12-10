@@ -1,5 +1,5 @@
 import { createAuthRepo } from './auth.repo.js';
-import { credentialsSchema, errorSchema, loginResponseSchema, userSchema } from './auth.schema.js';
+import { credentialsSchema, errorSchema, loginResponseSchema, registerSchema, userSchema } from './auth.schema.js';
 import { createAuthService } from './auth.service.js';
 
 export async function authRoutes(app, { db }) {
@@ -9,7 +9,7 @@ export async function authRoutes(app, { db }) {
     schema: {
       tags: ['Auth'],
       summary: 'Register a user',
-      body: credentialsSchema,
+      body: registerSchema,
       response: { 201: userSchema, 400: errorSchema, 409: errorSchema },
     },
   }, async (request, reply) => {
