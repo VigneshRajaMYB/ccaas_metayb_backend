@@ -1,4 +1,5 @@
 import './env.js';
+import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { z } from 'zod';
 
@@ -10,6 +11,7 @@ const dbEnv = z.object({
   DB_DATABASE: z.string().min(1),
   DB_DIALECT: z.literal('postgres').default('postgres'),
   DB_SSL_REQUIRED: z.enum(['true', 'false']).default('false'),
+  DB_SSL_CA_CERT: z.string().min(1).optional(),
 });
 
 export function readDbConfig() {
@@ -20,7 +22,9 @@ export function readDbConfig() {
     host: config.DB_IP,
     port: config.DB_PORT,
     database: config.DB_DATABASE,
-    ssl: config.DB_SSL_REQUIRED === 'true',
+    ssl: config.DB_SSL_REQUIRED === 'true'
+      ? (config.DB_SSL_CA_CERT ? { ca: readFileSync(config.DB_SSL_CA_CERT, 'utf8') } : true)
+      : false,
   };
 }
 
