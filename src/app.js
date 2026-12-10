@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { createAuthRepo } from './modules/auth/auth.repo.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { knowledgeRoutes } from './modules/knowledge/knowledge.routes.js';
+import { livekitRoutes } from './modules/livekit/livekit.routes.js';
 
 export const DEFAULT_RATE_LIMIT = { timeWindow: '15 minutes', max: 100, loginMax: 5 };
 
@@ -18,6 +19,7 @@ export function buildApp({
   corsOrigins = [],
   trustProxy = false,
   rateLimit: rateLimitConfig = DEFAULT_RATE_LIMIT,
+  knowledgeClients,
   logger = true,
   knowledgeClients,
 }) {
@@ -43,7 +45,7 @@ export function buildApp({
     openapi: {
       openapi: '3.1.0',
       info: { title: 'CCaaS Metayb API', version: '1.0.0' },
-      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'Knowledge' }],
+      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'Knowledge' }, { name: 'LiveKit' }],
       components: {
         securitySchemes: {
           bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
@@ -107,5 +109,6 @@ export function buildApp({
 
   app.register(authRoutes, { prefix: '/api/auth', db, rateLimit: rateLimitConfig });
   app.register(knowledgeRoutes, { prefix: '/api/knowledge', db, knowledgeClients });
+  app.register(livekitRoutes, { prefix: '/api/livekit' });
   return app;
 }
