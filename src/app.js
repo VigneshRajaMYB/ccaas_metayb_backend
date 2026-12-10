@@ -6,6 +6,7 @@ import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fast
 import { z } from 'zod';
 import { createAuthRepo } from './modules/auth/auth.repo.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
+import { livekitRoutes } from './modules/livekit/livekit.routes.js';
 
 export function buildApp({ db, jwtSecret, logger = true }) {
   const app = Fastify({ logger });
@@ -16,7 +17,7 @@ export function buildApp({ db, jwtSecret, logger = true }) {
     openapi: {
       openapi: '3.1.0',
       info: { title: 'CCaaS Metayb API', version: '1.0.0' },
-      tags: [{ name: 'Health' }, { name: 'Auth' }],
+      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'LiveKit' }],
       components: {
         securitySchemes: {
           bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
@@ -79,5 +80,6 @@ export function buildApp({ db, jwtSecret, logger = true }) {
   });
 
   app.register(authRoutes, { prefix: '/api/auth', db });
+  app.register(livekitRoutes, { prefix: '/api/livekit' });
   return app;
 }
