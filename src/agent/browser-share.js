@@ -8,6 +8,7 @@ import {
 } from '@livekit/rtc-node';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
+import { attemptDemoLogin } from './demo-login.js';
 import { createSiteGuard } from './site-guard.js';
 
 const WIDTH = 1280;
@@ -21,12 +22,13 @@ const MIN_FRAME_GAP_MS = 80;
 const COOKIE_BUTTON = /^(accept( all)?( cookies)?|i agree|agree|allow( all)?( cookies)?|got it|ok(ay)?|i understand)$/i;
 
 /**
- * Open the product website in a hidden headless Chromium. Nothing is shared
- * until `show()`: then the page is published to the room as a screen-share
- * track; `hide()` stops sharing and keeps the browser for later.
+ * Open the product website in a hidden headless Chromium. If `demoAuth` is
+ * provided, sign in while still hidden so credentials are never shown on
+ * screen. Nothing is shared until `show()`: then the page is published to the
+ * room as a screen-share track; `hide()` stops sharing and keeps the browser.
  */
-export async function createSiteBrowser({ room, websiteUrl, logger }) {
-  const guard = createSiteGuard(websiteUrl);
+export async function createSiteBrowser({ room, websiteUrl, demoAuth = null, logger }) {
+  const guard = createSiteGuard(websiteUrl, demoAuth?.loginUrl ? [demoAuth.loginUrl] : []);
   const browser = await chromium.launch({ headless: true });
   let stopped = false;
 
@@ -287,9 +289,39 @@ export async function createSiteBrowser({ room, websiteUrl, logger }) {
       await dismissCookieBanner();
     };
 
-    await goto(guard.rootUrl).catch((error) => {
-      logger?.warn({ err: error, url: guard.rootUrl }, 'Opening the product website failed');
-    });
+    let authStatus = {
+      configured: Boolean(demoAuth?.email && demoAuth?.password),
+      authenticated: false,
+      error: null,
+    };
+
+    const runHiddenAuth = async () => {
+      if (!authStatus.configured) return { ok: true, authenticated: false };
+      const result = await attemptDemoLogin(page, {
+        loginUrl: demoAuth.loginUrl,
+        websiteUrl,
+        email: demoAuth.email,
+        password: demoAuth.password,
+        guard,
+        logger,
+      });
+      authStatus = {
+        configured: true,
+        authenticated: result.authenticated,
+        error: result.error ?? null,
+      };
+      return result;
+    };
+
+    if (authStatus.configured) {
+      await runHiddenAuth().catch((error) => {
+        logger?.warn({ err: error }, 'Pre-login in hidden demo browser failed');
+      });
+    } else {
+      await goto(guard.rootUrl).catch((error) => {
+        logger?.warn({ err: error, url: guard.rootUrl }, 'Opening the product website failed');
+      });
+    }
 
     const stop = async () => {
       if (stopped) return;
@@ -303,6 +335,17 @@ export async function createSiteBrowser({ room, websiteUrl, logger }) {
       stop,
 
       isSharing: () => sharing,
+
+      getAuthStatus: () => ({ ...authStatus }),
+
+      loginDemo: () =>
+        serial(async () => {
+          if (stopped) return { ok: false, authenticated: false, error: 'Browser stopped' };
+          // Hide screen share during login so credentials are never streamed to visitors.
+          if (sharing) await unpublish();
+          const result = await runHiddenAuth();
+          return result.ok ? { ...result, ...(await describePage()) } : result;
+        }),
 
       /** Start sharing the browser as a screen-share track (no-op if already sharing). */
       show: () =>

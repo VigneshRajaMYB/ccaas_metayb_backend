@@ -16,6 +16,7 @@ const migrations = [
   '../migrations/012_create_live_sessions.sql',
   '../migrations/013_add_agent_status_and_session_department.sql',
   '../migrations/014_create_question_analytics.sql',
+  '../migrations/015_add_product_demo_auth.sql',
 ];
 const db = createDbPool();
 

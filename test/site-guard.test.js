@@ -35,3 +35,9 @@ test('site guard on a subdomain product does not open the parent domain', () => 
   assert.ok(guard.isAllowed('https://eu.app.acme.com'));
   assert.equal(guard.isAllowed('https://acme.com'), false);
 });
+
+test('site guard permits explicitly supplied login URL host', () => {
+  const guard = createSiteGuard('https://app.acme.com', ['https://auth.acme.com/login']);
+  assert.equal(guard.isAllowed('https://auth.acme.com/login'), true);
+  assert.equal(guard.isAllowed('https://evil.com/login'), false);
+});

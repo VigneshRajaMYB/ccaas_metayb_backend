@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createDemoLinkCipher } from '../src/modules/demo/demo-link.js';
+import { createDemoLinkCipher, createTextCipher } from '../src/modules/demo/demo-link.js';
 
 const SECRET = 'test-demo-link-secret-at-least-32-chars';
 const ID = '3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e';
@@ -43,4 +43,14 @@ test('decryptId rejects valid ciphertext that is not a UUID', () => {
 
 test('createDemoLinkCipher requires a 32+ character secret', () => {
   assert.throws(() => createDemoLinkCipher('short'));
+});
+
+test('createTextCipher encrypts and decrypts arbitrary secrets with purpose isolation', () => {
+  const authCipher = createTextCipher(SECRET, 'metamate-demo-auth');
+  const otherCipher = createTextCipher(SECRET, 'other-purpose');
+  const encrypted = authCipher.encryptText('welcome@123!');
+
+  assert.notEqual(encrypted, 'welcome@123!');
+  assert.equal(authCipher.decryptText(encrypted), 'welcome@123!');
+  assert.equal(otherCipher.decryptText(encrypted), null);
 });
