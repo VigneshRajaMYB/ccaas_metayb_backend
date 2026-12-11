@@ -152,6 +152,10 @@ export const demoBookings = pgTable('demo_bookings', {
   timezone: varchar('timezone', { length: 64 }),
   notes: text('notes'),
   status: varchar('status', { length: 20 }).notNull().default('new'),
+  confirmation_sent_at: timestamp('confirmation_sent_at', { withTimezone: true }),
+  reminder_sent_at: timestamp('reminder_sent_at', { withTimezone: true }),
+  reminder_attempts: integer('reminder_attempts').notNull().default(0),
+  reminder_error: text('reminder_error'),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
