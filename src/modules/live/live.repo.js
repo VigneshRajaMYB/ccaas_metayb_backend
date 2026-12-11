@@ -1,9 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, gt, inArray, ne } from 'drizzle-orm';
-import { createOrm, liveSessions, products, users } from '../../db/index.js';
+import { and, asc, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
+import { createOrm, departmentMaster, liveSessions, products, users } from '../../db/index.js';
 
 // Sessions older than this no longer count as "live", even if no end event arrived.
 const STALE_AFTER_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * SQL condition: the user (alias `u`) can take a call right now. They chose "ready",
+ * their workspace checked in within the last 30 seconds (so a closed tab doesn't
+ * count), and they are not already in a call.
+ */
+const READY_AGENT = `
+  u.agent_status = 'ready'
+  AND u.agent_last_seen_at > now() - interval '30 seconds'
+  AND NOT EXISTS (
+    SELECT 1 FROM live_sessions c
+    WHERE c.human_agent_id = u.id AND c.status = 'human_joined'
+      AND c.started_at > now() - interval '2 hours'
+  )`;
 
 const columns = {
   id: liveSessions.id,
@@ -18,6 +32,8 @@ const columns = {
   human_agent_id: liveSessions.human_agent_id,
   human_agent_email: users.email,
   human_joined_at: liveSessions.human_joined_at,
+  department_id: liveSessions.department_id,
+  department_name: departmentMaster.name,
   started_at: liveSessions.started_at,
   ended_at: liveSessions.ended_at,
 };
@@ -36,6 +52,8 @@ export function formatLiveSession(row) {
     humanRequestedAt: iso(row.human_requested_at),
     humanAgentEmail: row.human_agent_email ?? null,
     humanJoinedAt: iso(row.human_joined_at),
+    departmentId: row.department_id ?? null,
+    departmentName: row.department_name ?? null,
     startedAt: iso(row.started_at),
     endedAt: iso(row.ended_at),
   };
@@ -51,7 +69,8 @@ export function createLiveRepo(db) {
       .select(columns)
       .from(liveSessions)
       .innerJoin(products, eq(products.id, liveSessions.product_id))
-      .leftJoin(users, eq(users.id, liveSessions.human_agent_id));
+      .leftJoin(users, eq(users.id, liveSessions.human_agent_id))
+      .leftJoin(departmentMaster, eq(departmentMaster.id, liveSessions.department_id));
 
   const notStale = () => gt(liveSessions.started_at, new Date(Date.now() - STALE_AFTER_MS));
 
@@ -88,20 +107,135 @@ export function createLiveRepo(db) {
         .orderBy(asc(liveSessions.human_requested_at), asc(liveSessions.started_at));
     },
 
-    async requestHuman(id, reason) {
+    /**
+     * Mark the call as waiting for a human, routed to `departmentId`. Without one, it
+     * uses the product's knowledge-source department (may be none: any team member).
+     */
+    async requestHuman(id, reason, departmentId = null) {
       const updated = await orm
         .update(liveSessions)
-        .set({ status: 'human_requested', human_request_reason: reason ?? null, human_requested_at: new Date() })
+        .set({
+          status: 'human_requested',
+          human_request_reason: reason ?? null,
+          human_requested_at: new Date(),
+          department_id:
+            departmentId ??
+            sql`(SELECT ks.department_id FROM products p
+                 JOIN knowledge_sources ks ON ks.id = p.knowledge_source_id
+                 WHERE p.id = live_sessions.product_id)`,
+        })
         .where(and(eq(liveSessions.id, id), eq(liveSessions.status, 'active')))
         .returning({ id: liveSessions.id });
       return updated.length > 0;
     },
 
+    /**
+     * Claim the call for one specialist. Only one can win: it fails when another
+     * specialist is already in the call. The same specialist may rejoin.
+     */
     async markHumanJoined(id, userId) {
-      await orm
+      const updated = await orm
         .update(liveSessions)
         .set({ status: 'human_joined', human_agent_id: userId, human_joined_at: new Date() })
-        .where(and(eq(liveSessions.id, id), ne(liveSessions.status, 'ended')));
+        .where(and(
+          eq(liveSessions.id, id),
+          or(
+            inArray(liveSessions.status, ['active', 'human_requested']),
+            and(eq(liveSessions.status, 'human_joined'), eq(liveSessions.human_agent_id, userId)),
+          ),
+        ))
+        .returning({ id: liveSessions.id });
+      return updated.length > 0;
+    },
+
+    /** The specialist left the room: the AI is leading again (and they are free). */
+    async markHumanLeft(id, userId) {
+      await orm
+        .update(liveSessions)
+        .set({ status: 'active' })
+        .where(and(
+          eq(liveSessions.id, id),
+          eq(liveSessions.status, 'human_joined'),
+          eq(liveSessions.human_agent_id, userId),
+        ));
+    },
+
+    async listDepartments() {
+      return orm
+        .select({ id: departmentMaster.id, name: departmentMaster.name, description: departmentMaster.description })
+        .from(departmentMaster)
+        .where(eq(departmentMaster.active, true))
+        .orderBy(asc(departmentMaster.id));
+    },
+
+    /** The workspace of this user is open (heartbeat for "ready"). */
+    async touchAgent(userId) {
+      await db.query('UPDATE users SET agent_last_seen_at = now() WHERE id = $1', [userId]);
+    },
+
+    /** How many specialists can take a call now: in `departmentId`, and in total. */
+    async countReadyAgents(departmentId = null) {
+      const { rows } = await db.query(
+        `SELECT
+           count(*) FILTER (WHERE EXISTS (
+             SELECT 1 FROM user_department_mapping m
+             WHERE m.user_id = u.id AND m.active AND m.department_id = $1::int
+           ))::int AS in_department,
+           count(*)::int AS total
+         FROM users u
+         WHERE ${READY_AGENT}`,
+        [departmentId],
+      );
+      return { inDepartment: rows[0].in_department, total: rows[0].total };
+    },
+
+    /**
+     * Calls waiting for this specialist: only while they are ready, and only calls for
+     * one of their departments, calls with no department, or calls for a department
+     * where nobody is ready right now (so a customer is never left with no one).
+     */
+    async listIncomingForAgent(userId) {
+      const { rows: [agent] } = await db.query(
+        `SELECT u.agent_status,
+                (${READY_AGENT}) AS ready,
+                EXISTS (
+                  SELECT 1 FROM live_sessions c
+                  WHERE c.human_agent_id = u.id AND c.status = 'human_joined'
+                    AND c.started_at > now() - interval '2 hours'
+                ) AS in_call,
+                COALESCE(array_agg(m.department_id) FILTER (WHERE m.department_id IS NOT NULL), '{}') AS department_ids
+         FROM users u
+         LEFT JOIN user_department_mapping m ON m.user_id = u.id AND m.active
+         WHERE u.id = $1
+         GROUP BY u.id`,
+        [userId],
+      );
+      if (!agent) return null;
+      const result = { agentStatus: agent.agent_status, inCall: agent.in_call, sessions: [] };
+      if (!agent.ready) return result;
+
+      const { rows } = await db.query(
+        `SELECT ls.id FROM live_sessions ls
+         WHERE ls.status = 'human_requested'
+           AND ls.started_at > now() - interval '2 hours'
+           AND (
+             ls.department_id IS NULL
+             OR ls.department_id = ANY($1::int[])
+             OR NOT EXISTS (
+               SELECT 1 FROM users u
+               JOIN user_department_mapping m
+                 ON m.user_id = u.id AND m.active AND m.department_id = ls.department_id
+               WHERE ${READY_AGENT}
+             )
+           )`,
+        [agent.department_ids],
+      );
+      if (rows.length) {
+        result.sessions = await select()
+          .where(inArray(liveSessions.id, rows.map((row) => row.id)))
+          .orderBy(asc(liveSessions.human_requested_at));
+      }
+      return result;
     },
 
     async markEnded(id) {

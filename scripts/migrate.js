@@ -14,6 +14,7 @@ const migrations = [
   '../migrations/010_create_knowledge_pages.sql',
   '../migrations/011_create_demo_bookings.sql',
   '../migrations/012_create_live_sessions.sql',
+  '../migrations/013_add_agent_status_and_session_department.sql',
 ];
 const db = createDbPool();
 
