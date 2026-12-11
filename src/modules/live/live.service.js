@@ -16,7 +16,7 @@ const displayNameFromEmail = (email) =>
  * Live demo calls: start a room with the AI agent, human handover, and ending calls.
  * `getLiveKit` is lazy so the API still runs when LiveKit isn't configured.
  */
-export function createLiveService({ repo, getLiveKit, sessionLink, productLink, maxLiveDemos, maxCallMinutes = 12, logger }) {
+export function createLiveService({ repo, getLiveKit, sessionLink, maxLiveDemos, analytics, logger }) {
   const notify = async (roomName, payload) => {
     try {
       await getLiveKit().sendData(roomName, payload);
@@ -159,7 +159,24 @@ export function createLiveService({ repo, getLiveKit, sessionLink, productLink, 
     async requestHumanByVisitor(sessionToken, reason, departmentId) {
       const id = sessionLink.decryptId(sessionToken);
       if (!id) throw httpError(404, 'This call was not found');
-      return this.requestHuman(id, reason, departmentId);
+      const result = await this.requestHuman(id, reason, departmentId);
+      if (result.firstRequest) {
+        // Re-read the call for the department the handover was actually routed to.
+        const session = await repo.getById(id);
+        await analytics
+          ?.recordQuestion({
+            channel: 'live_call',
+            category: 'escalation',
+            question: reason || 'Visitor pressed "Talk to a human"',
+            searched: false,
+            liveSessionId: id,
+            productId: session?.product_id,
+            departmentId: session?.department_id ?? undefined,
+            askedBy: session?.visitor_name,
+          })
+          .catch((error) => logger?.warn({ err: error, sessionId: id }, 'Could not record escalation analytics'));
+      }
+      return { status: result.status };
     },
 
     async requestHuman(id, reason, departmentId) {
@@ -170,10 +187,11 @@ export function createLiveService({ repo, getLiveKit, sessionLink, productLink, 
       const departments = departmentId ? await repo.listDepartments() : [];
       const routedTo = departments.some((d) => d.id === departmentId) ? departmentId : null;
 
-      if (await repo.requestHuman(id, reason, routedTo)) {
+      const firstRequest = await repo.requestHuman(id, reason, routedTo);
+      if (firstRequest) {
         await notify(session.room_name, { type: 'human_requested', reason: reason ?? null });
       }
-      return { status: 'human_requested' };
+      return { status: 'human_requested', firstRequest: Boolean(firstRequest) };
     },
 
     async joinAsHuman(id, user) {

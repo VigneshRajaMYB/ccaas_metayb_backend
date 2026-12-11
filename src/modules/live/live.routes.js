@@ -27,7 +27,7 @@ const queueQuerySchema = z.strictObject({
     .string()
     .default('human_requested,human_joined,active')
     .transform((value) => value.split(',').map((s) => s.trim()))
-    .pipe(z.array(z.enum(['active', 'human_requested', 'human_joined'])).min(1)),
+    .pipe(z.array(z.enum(['active', 'human_requested', 'human_joined', 'ended'])).min(1)),
 });
 
 /**

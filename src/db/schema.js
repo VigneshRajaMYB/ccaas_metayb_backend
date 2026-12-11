@@ -1,5 +1,5 @@
 import { relations, sql } from 'drizzle-orm';
-import { boolean, index, integer, pgTable, serial, text, timestamp, uniqueIndex, uuid, varchar, vector } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, numeric, pgTable, serial, text, timestamp, uniqueIndex, uuid, varchar, vector } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey(),
@@ -175,6 +175,49 @@ export const liveSessions = pgTable('live_sessions', {
   index('live_sessions_department_status_idx').on(table.department_id, table.status),
   index('live_sessions_human_agent_idx').on(table.human_agent_id, table.status),
 ]);
+
+// One row per question a visitor asked the agent, so departments can see where
+// the agent is strong (regular "define/explain" questions) and where it struggles
+// (low-confidence matches, or an explicit human handover).
+export const questionAnalytics = pgTable('question_analytics', {
+  id: uuid('id').primaryKey(),
+  channel: varchar('channel', { length: 20 }).notNull().default('api'),
+  live_session_id: uuid('live_session_id').references(() => liveSessions.id, { onDelete: 'set null' }),
+  product_id: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
+  department_id: integer('department_id').references(() => departmentMaster.id),
+  question: text('question').notNull(),
+  category: varchar('category', { length: 40 }).notNull().default('general'),
+  was_answered: boolean('was_answered').notNull().default(true),
+  needs_review: boolean('needs_review').notNull().default(false),
+  knowledge_searched: boolean('knowledge_searched').notNull().default(true),
+  top_similarity: numeric('top_similarity', { precision: 5, scale: 4 }),
+  match_count: integer('match_count').notNull().default(0),
+  answer_snippet: text('answer_snippet'),
+  asked_by: varchar('asked_by', { length: 120 }),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index('question_analytics_channel_idx').on(table.channel),
+  index('question_analytics_department_idx').on(table.department_id),
+  index('question_analytics_product_idx').on(table.product_id),
+  index('question_analytics_category_idx').on(table.category),
+  index('question_analytics_needs_review_idx').on(table.needs_review),
+  index('question_analytics_created_idx').on(table.created_at),
+]);
+
+export const questionAnalyticsRelations = relations(questionAnalytics, ({ one }) => ({
+  liveSession: one(liveSessions, {
+    fields: [questionAnalytics.live_session_id],
+    references: [liveSessions.id],
+  }),
+  product: one(products, {
+    fields: [questionAnalytics.product_id],
+    references: [products.id],
+  }),
+  department: one(departmentMaster, {
+    fields: [questionAnalytics.department_id],
+    references: [departmentMaster.id],
+  }),
+}));
 
 export const productsRelations = relations(products, ({ one }) => ({
   source: one(knowledgeSources, {

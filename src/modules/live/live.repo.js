@@ -125,7 +125,7 @@ export function createLiveRepo(db, { staleAfterMs = DEFAULT_STALE_AFTER_MS } = {
 
     async listByStatus(statuses) {
       return select()
-        .where(and(inArray(liveSessions.status, statuses), notStale()))
+        .where(and(inArray(liveSessions.status, statuses), or(eq(liveSessions.status, 'ended'), notStale())))
         .orderBy(asc(liveSessions.human_requested_at), asc(liveSessions.started_at));
     },
 

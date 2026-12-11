@@ -50,7 +50,7 @@ export function createLazyClients(overrides = {}) {
   };
 }
 
-export async function knowledgeRoutes(app, { db, knowledgeClients }) {
+export async function knowledgeRoutes(app, { db, knowledgeClients, analytics }) {
   const service = createKnowledgeService({
     repo: createKnowledgeRepo(db),
     getClients: createLazyClients(knowledgeClients),
@@ -175,5 +175,17 @@ export async function knowledgeRoutes(app, { db, knowledgeClients }) {
         502: errorSchema,
       },
     },
-  }, async (request) => service.ask(request.body));
+  }, async (request) => {
+    const result = await service.ask(request.body);
+    await analytics
+      ?.recordQuestion({
+        question: request.body.question,
+        matches: result.matches,
+        departmentId: request.body.departmentId,
+        askedBy: request.user.sub,
+        answerSnippet: result.answer,
+      })
+      .catch((error) => request.log.warn({ err: error }, 'Could not record question analytics'));
+    return result;
+  });
 }

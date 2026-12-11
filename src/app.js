@@ -11,8 +11,12 @@ import {
   validatorCompiler,
 } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { createAnalyticsRepo } from "./modules/analytics/analytics.repo.js";
+import { analyticsRoutes } from "./modules/analytics/analytics.routes.js";
+import { createAnalyticsService } from "./modules/analytics/analytics.service.js";
 import { createAuthRepo } from "./modules/auth/auth.repo.js";
 import { authRoutes } from "./modules/auth/auth.routes.js";
+import { agentsRoutes } from "./modules/agents/agents.routes.js";
 import { knowledgeRoutes } from "./modules/knowledge/knowledge.routes.js";
 import { bookingsRoutes } from "./modules/bookings/bookings.routes.js";
 import { demoRoutes } from "./modules/demo/demo.routes.js";
@@ -83,11 +87,13 @@ export function buildApp({
       tags: [
         { name: "Health" },
         { name: "Auth" },
+        { name: "Agents" },
         { name: "Knowledge" },
         { name: "Products" },
         { name: "Demo" },
         { name: "Bookings" },
         { name: "Live demos" },
+        { name: "Analytics" },
       ],
       components: {
         securitySchemes: {
@@ -159,11 +165,19 @@ export function buildApp({
     db,
     rateLimit: rateLimitConfig,
   });
+  app.register(agentsRoutes, {
+    prefix: "/api/agents",
+    db,
+  });
+  const analytics = createAnalyticsService({ repo: createAnalyticsRepo(db) });
+
   app.register(knowledgeRoutes, {
     prefix: "/api/knowledge",
     db,
     knowledgeClients,
+    analytics,
   });
+  app.register(analyticsRoutes, { prefix: "/api/analytics", analytics });
   const demoLink = createDemoLinkCipher(demoLinkSecret);
 
   // LiveKit is created on first use, so the rest of the API runs without LiveKit settings.
@@ -177,6 +191,7 @@ export function buildApp({
     sessionLink: createDemoLinkCipher(demoLinkSecret, "metamate-live-session"),
     productLink: demoLink,
     maxLiveDemos,
+    analytics,
     maxCallMinutes,
     logger: app.log,
   });
@@ -194,6 +209,7 @@ export function buildApp({
     demoLink,
     knowledgeClients,
     live,
+    analytics,
     rateLimit: rateLimitConfig,
   });
   const liveEvents = createLiveEvents({ db, logger: app.log });
