@@ -33,6 +33,11 @@ const DATA_TOPIC = 'metamate';
 const VISITOR_RECONNECT_GRACE_MS = 30_000;
 // How long MetaMate waits (after its goodbye) for the specialist's connection, to brief them.
 const SPECIALIST_CONNECT_WAIT_MS = 8_000;
+// How often MetaMate double-checks whether a specialist has taken the call.
+const HANDOVER_WATCH_MS = 3_000;
+// Same rule as the API's display name: "jane.doe@x.com" -> "Jane".
+const specialistNameFromEmail = (email) =>
+  String(email || '').split('@')[0].split(/[._-]+/).filter(Boolean).map((p) => p[0].toUpperCase() + p.slice(1)).join(' ');
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -98,6 +103,7 @@ export default defineAgent({
     let session = null;
     // Set when a specialist takes over: MetaMate leaves, but the call goes on without it.
     let handedOver = false;
+    let handoverWatch = null; // interval: see "Safety net" below
     ctx.addShutdownCallback(async () => {
       ended = true;
       await share?.stop().catch(() => {});
@@ -424,11 +430,12 @@ export default defineAgent({
       });
 
     // Say goodbye, brief the specialist (only them), stop sharing and leave the call to the humans.
-    const handOver = async (specialistName) => {
+    const handOver = async (specialistName, trigger) => {
       if (paused || ended) return;
       paused = true;
       humanRequested = true;
-      logger.info({ sessionId }, 'Handing the call over to a specialist');
+      clearInterval(handoverWatch);
+      logger.info({ sessionId, trigger }, 'Handing the call over to a specialist');
       const name = specialistName?.split(' ')[0] || 'My colleague';
       const briefing = recentConversation(); // before the goodbye, so it isn't included
       session.interrupt();
@@ -469,7 +476,7 @@ export default defineAgent({
       }
       if (isHuman(participant)) {
         logger.info({ sessionId, identity: participant.identity }, 'Specialist connected');
-        handOver(participant.name);
+        handOver(participant.name, 'participant');
       }
     });
 
@@ -481,9 +488,10 @@ export default defineAgent({
       } catch {
         return;
       }
+      logger.debug({ type: message?.type, from: participant?.identity ?? 'server' }, 'Room data message');
       if (message?.type === 'human_joining' && !participant) {
         // Sent by the API the moment a specialist accepts the call.
-        handOver(message.name);
+        handOver(message.name, 'data');
         return;
       }
       if (message?.type === 'human_requested' && !participant && !paused) {
@@ -495,6 +503,19 @@ export default defineAgent({
         });
       }
     });
+
+    // Safety net if the "human_joining" message or the connect event is missed: the database
+    // says a specialist took the call, or one is in the room, so hand over anyway.
+    handoverWatch = setInterval(async () => {
+      if (paused || ended) return;
+      const inRoom = specialistHere();
+      if (inRoom) return handOver(inRoom.name, 'room-check');
+      const latest = await liveRepo.getById(sessionId).catch(() => null);
+      if (latest?.status === 'human_joined') {
+        handOver(specialistNameFromEmail(latest.human_agent_email), 'db-poll');
+      }
+    }, HANDOVER_WATCH_MS);
+    ctx.addShutdownCallback(async () => clearInterval(handoverWatch));
 
     // A specialist is already in the room (e.g. the agent restarted): the call is theirs.
     const humanAlready = [...room.remoteParticipants.values()].find(isHuman);
