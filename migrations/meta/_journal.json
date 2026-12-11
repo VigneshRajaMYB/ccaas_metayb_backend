@@ -15,6 +15,13 @@
       "when": 1796939540072,
       "tag": "0001_steady_thor_girl",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796986323346,
+      "tag": "0002_tiresome_maestro",
+      "breakpoints": true
     }
   ]
 }

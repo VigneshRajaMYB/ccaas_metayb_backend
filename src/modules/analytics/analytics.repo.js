@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
-import { createOrm, questionAnalytics } from '../../db/index.js';
+import { createOrm, questionAnalytics, liveSessions, products } from '../../db/index.js';
 
-function buildFilters({ channel, departmentId, productId, category, needsReview, from, to } = {}) {
+function buildFilters({
+  channel, departmentId, productId, category, needsReview, liveSessionId, from, to,
+} = {}) {
   const conditions = [sql`true`];
   if (channel !== undefined) conditions.push(eq(questionAnalytics.channel, channel));
   if (departmentId !== undefined) conditions.push(eq(questionAnalytics.department_id, departmentId));
   if (productId !== undefined) conditions.push(eq(questionAnalytics.product_id, productId));
   if (category !== undefined) conditions.push(eq(questionAnalytics.category, category));
   if (needsReview !== undefined) conditions.push(eq(questionAnalytics.needs_review, needsReview));
+  if (liveSessionId !== undefined) conditions.push(eq(questionAnalytics.live_session_id, liveSessionId));
   if (from !== undefined) conditions.push(gte(questionAnalytics.created_at, new Date(from)));
   if (to !== undefined) conditions.push(lte(questionAnalytics.created_at, new Date(to)));
   return and(...conditions);
@@ -105,6 +108,48 @@ export function createAnalyticsRepo(db) {
         .orderBy(desc(sql`count(*)`));
 
       return { totals, byCategory, byChannel };
+    },
+
+    /** One row per live call, with its question counts, for a per-call drill-down. */
+    async summarizeBySession({ limit = 50, offset = 0, ...filters } = {}) {
+      const where = and(
+        sql`${questionAnalytics.live_session_id} is not null`,
+        buildFilters(filters),
+      );
+
+      return orm
+        .select({
+          liveSessionId: questionAnalytics.live_session_id,
+          productId: questionAnalytics.product_id,
+          productName: products.name,
+          visitorName: liveSessions.visitor_name,
+          visitorEmail: liveSessions.visitor_email,
+          status: liveSessions.status,
+          startedAt: liveSessions.started_at,
+          endedAt: liveSessions.ended_at,
+          count: sql`count(*)`.mapWith(Number),
+          answered: sql`count(*) filter (where ${questionAnalytics.was_answered})`.mapWith(Number),
+          needsReview: sql`count(*) filter (where ${questionAnalytics.needs_review})`.mapWith(Number),
+          firstAskedAt: sql`min(${questionAnalytics.created_at})`.mapWith((value) => new Date(value)),
+          lastAskedAt: sql`max(${questionAnalytics.created_at})`.mapWith((value) => new Date(value)),
+        })
+        .from(questionAnalytics)
+        .leftJoin(liveSessions, eq(questionAnalytics.live_session_id, liveSessions.id))
+        .leftJoin(products, eq(questionAnalytics.product_id, products.id))
+        .where(where)
+        .groupBy(
+          questionAnalytics.live_session_id,
+          questionAnalytics.product_id,
+          products.name,
+          liveSessions.visitor_name,
+          liveSessions.visitor_email,
+          liveSessions.status,
+          liveSessions.started_at,
+          liveSessions.ended_at,
+        )
+        .orderBy(desc(sql`max(${questionAnalytics.created_at})`))
+        .limit(limit)
+        .offset(offset);
     },
   };
 }

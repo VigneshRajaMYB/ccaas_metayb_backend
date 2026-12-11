@@ -19,6 +19,7 @@ const migrations = [
   '../migrations/015_add_product_demo_auth.sql',
   '../migrations/014_live_session_heartbeat_and_notify.sql',
   '../migrations/016_add_booking_email_tracking.sql',
+  '../migrations/017_question_analytics_live_session_idx.sql',
 ];
 const db = createDbPool();
 

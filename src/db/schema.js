@@ -210,6 +210,7 @@ export const questionAnalytics = pgTable('question_analytics', {
   index('question_analytics_category_idx').on(table.category),
   index('question_analytics_needs_review_idx').on(table.needs_review),
   index('question_analytics_created_idx').on(table.created_at),
+  index('question_analytics_live_session_idx').on(table.live_session_id),
 ]);
 
 export const questionAnalyticsRelations = relations(questionAnalytics, ({ one }) => ({
