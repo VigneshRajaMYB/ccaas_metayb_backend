@@ -88,5 +88,6 @@ export const callAnalyticsSchema = z.object({
 });
 
 export const listCallsResponseSchema = z.object({
+  total: z.int(),
   calls: z.array(callAnalyticsSchema),
 });

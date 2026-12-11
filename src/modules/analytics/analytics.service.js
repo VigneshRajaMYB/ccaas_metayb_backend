@@ -66,24 +66,31 @@ export function createAnalyticsService({ repo }) {
       return rows.map(formatQuestion);
     },
 
-    /** One row per live call, with its question counts, for a per-call drill-down. */
+    /** One page of live calls, with their question counts, for a per-call drill-down. */
     async listCalls(filters) {
-      const rows = await repo.summarizeBySession(filters);
-      return rows.map((row) => ({
-        liveSessionId: row.liveSessionId,
-        productId: row.productId,
-        productName: row.productName ?? null,
-        visitorName: row.visitorName ?? null,
-        visitorEmail: row.visitorEmail ?? null,
-        status: row.status ?? null,
-        startedAt: row.startedAt ? row.startedAt.toISOString() : null,
-        endedAt: row.endedAt ? row.endedAt.toISOString() : null,
-        questionCount: row.count,
-        answered: row.answered,
-        needsReview: row.needsReview,
-        firstAskedAt: row.firstAskedAt.toISOString(),
-        lastAskedAt: row.lastAskedAt.toISOString(),
-      }));
+      const [rows, total] = await Promise.all([
+        repo.summarizeBySession(filters),
+        repo.countSessions(filters),
+      ]);
+
+      return {
+        total,
+        calls: rows.map((row) => ({
+          liveSessionId: row.liveSessionId,
+          productId: row.productId,
+          productName: row.productName ?? null,
+          visitorName: row.visitorName ?? null,
+          visitorEmail: row.visitorEmail ?? null,
+          status: row.status ?? null,
+          startedAt: row.startedAt ? row.startedAt.toISOString() : null,
+          endedAt: row.endedAt ? row.endedAt.toISOString() : null,
+          questionCount: row.count,
+          answered: row.answered,
+          needsReview: row.needsReview,
+          firstAskedAt: row.firstAskedAt.toISOString(),
+          lastAskedAt: row.lastAskedAt.toISOString(),
+        })),
+      };
     },
 
     async getSummary(filters = {}) {

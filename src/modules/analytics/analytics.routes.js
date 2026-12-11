@@ -52,5 +52,5 @@ export async function analyticsRoutes(app, { analytics }) {
         401: errorSchema,
       },
     },
-  }, async (request) => ({ calls: await analytics.listCalls(request.query) }));
+  }, async (request) => analytics.listCalls(request.query));
 }

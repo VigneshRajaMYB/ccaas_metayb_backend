@@ -151,5 +151,20 @@ export function createAnalyticsRepo(db) {
         .limit(limit)
         .offset(offset);
     },
+
+    /** Count of distinct live calls, for paging summarizeBySession. */
+    async countSessions(filters = {}) {
+      const where = and(
+        sql`${questionAnalytics.live_session_id} is not null`,
+        buildFilters(filters),
+      );
+
+      const [row] = await orm
+        .select({ total: sql`count(distinct ${questionAnalytics.live_session_id})`.mapWith(Number) })
+        .from(questionAnalytics)
+        .where(where);
+
+      return row?.total ?? 0;
+    },
   };
 }
