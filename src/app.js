@@ -15,6 +15,7 @@ import { analyticsRoutes } from "./modules/analytics/analytics.routes.js";
 import { createAnalyticsService } from "./modules/analytics/analytics.service.js";
 import { createAuthRepo } from "./modules/auth/auth.repo.js";
 import { authRoutes } from "./modules/auth/auth.routes.js";
+import { agentsRoutes } from "./modules/agents/agents.routes.js";
 import { knowledgeRoutes } from "./modules/knowledge/knowledge.routes.js";
 import { bookingsRoutes } from "./modules/bookings/bookings.routes.js";
 import { demoRoutes } from "./modules/demo/demo.routes.js";
@@ -74,6 +75,7 @@ export function buildApp({
       tags: [
         { name: "Health" },
         { name: "Auth" },
+        { name: "Agents" },
         { name: "Knowledge" },
         { name: "Products" },
         { name: "Demo" },
@@ -150,6 +152,10 @@ export function buildApp({
     prefix: "/api/auth",
     db,
     rateLimit: rateLimitConfig,
+  });
+  app.register(agentsRoutes, {
+    prefix: "/api/agents",
+    db,
   });
   const analytics = createAnalyticsService({ repo: createAnalyticsRepo(db) });
 
