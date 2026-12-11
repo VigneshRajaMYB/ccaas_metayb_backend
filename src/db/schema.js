@@ -5,6 +5,10 @@ export const users = pgTable('users', {
   id: uuid('id').primaryKey(),
   email: varchar('email', { length: 254 }).notNull().unique(),
   password_hash: text('password_hash').notNull(),
+  // Live demo handover availability: 'ready' | 'busy' | 'offline'.
+  agent_status: varchar('agent_status', { length: 20 }).notNull().default('offline'),
+  agent_status_updated_at: timestamp('agent_status_updated_at', { withTimezone: true }).notNull().defaultNow(),
+  agent_last_seen_at: timestamp('agent_last_seen_at', { withTimezone: true }),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -162,9 +166,14 @@ export const liveSessions = pgTable('live_sessions', {
   human_requested_at: timestamp('human_requested_at', { withTimezone: true }),
   human_agent_id: uuid('human_agent_id').references(() => users.id),
   human_joined_at: timestamp('human_joined_at', { withTimezone: true }),
+  department_id: integer('department_id').references(() => departmentMaster.id),
   started_at: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   ended_at: timestamp('ended_at', { withTimezone: true }),
-}, (table) => [index('live_sessions_status_idx').on(table.status)]);
+}, (table) => [
+  index('live_sessions_status_idx').on(table.status),
+  index('live_sessions_department_status_idx').on(table.department_id, table.status),
+  index('live_sessions_human_agent_idx').on(table.human_agent_id, table.status),
+]);
 
 export const productsRelations = relations(products, ({ one }) => ({
   source: one(knowledgeSources, {

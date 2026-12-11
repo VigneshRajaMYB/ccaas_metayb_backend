@@ -66,17 +66,21 @@ export function createLiveService({ repo, getLiveKit, sessionLink, maxLiveDemos,
       }
     },
 
-    async requestHumanByVisitor(sessionToken, reason) {
+    async requestHumanByVisitor(sessionToken, reason, departmentId) {
       const id = sessionLink.decryptId(sessionToken);
       if (!id) throw httpError(404, 'This call was not found');
-      return this.requestHuman(id, reason);
+      return this.requestHuman(id, reason, departmentId);
     },
 
-    async requestHuman(id, reason) {
+    async requestHuman(id, reason, departmentId) {
       const session = await getActive(id);
       if (session.status !== 'active') return { status: session.status };
 
-      if (await repo.requestHuman(id, reason)) {
+      // Unknown or inactive departments fall back to the product's department.
+      const departments = departmentId ? await repo.listDepartments() : [];
+      const routedTo = departments.some((d) => d.id === departmentId) ? departmentId : null;
+
+      if (await repo.requestHuman(id, reason, routedTo)) {
         await notify(session.room_name, { type: 'human_requested', reason: reason ?? null });
       }
       return { status: 'human_requested' };
@@ -86,7 +90,11 @@ export function createLiveService({ repo, getLiveKit, sessionLink, maxLiveDemos,
       const session = await getActive(id);
       const name = displayNameFromEmail(user.email);
 
-      await repo.markHumanJoined(id, user.id);
+      if (!(await repo.markHumanJoined(id, user.id))) {
+        const latest = await repo.getById(id);
+        if (latest?.status === 'ended') throw httpError(409, 'This call has already ended');
+        throw httpError(409, 'Another specialist has already taken this call');
+      }
       const token = await getLiveKit().createToken({
         roomName: session.room_name,
         identity: `human-${user.id}`,
@@ -112,6 +120,14 @@ export function createLiveService({ repo, getLiveKit, sessionLink, maxLiveDemos,
       } catch (error) {
         logger?.warn({ err: error, sessionId: id }, 'Could not delete LiveKit room');
       }
+    },
+
+    /** Calls offered to this specialist now; also records that their workspace is open. */
+    async listIncoming(userId) {
+      await repo.touchAgent(userId);
+      const incoming = await repo.listIncomingForAgent(userId);
+      if (!incoming) throw httpError(401, 'User not found');
+      return { ...incoming, sessions: incoming.sessions.map(formatLiveSession) };
     },
 
     async listQueue(statuses) {

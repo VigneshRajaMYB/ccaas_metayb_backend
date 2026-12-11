@@ -170,9 +170,16 @@ export async function createSiteBrowser({ room, websiteUrl, logger }) {
 
     const describePage = async () => {
       const info = await page.evaluate((baseHost) => {
+        const inFixedLayer = (el) => {
+          for (let node = el; node && node !== document.body; node = node.parentElement) {
+            if (getComputedStyle(node).position === 'fixed') return true;
+          }
+          return false;
+        };
+        // Real page sections only: decorative fixed layers (e.g. a 3D hero scene) can't be shown.
         const visible = (el) => {
           const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
+          return r.width > 0 && r.height > 0 && !inFixedLayer(el);
         };
         const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
           .filter(visible)
@@ -200,6 +207,79 @@ export async function createSiteBrowser({ room, websiteUrl, logger }) {
       }, guard.baseHost);
       return { url: page.url(), title: await page.title(), ...info };
     };
+
+    // Wait until the page stops moving (smooth-scroll libraries animate after input).
+    const settle = async () => {
+      let last = -1;
+      let stable = 0;
+      for (let i = 0; i < 40 && stable < 3; i++) {
+        await page.waitForTimeout(100);
+        const y = await page.evaluate(() => window.scrollY);
+        stable = Math.abs(y - last) < 1 ? stable + 1 : 0;
+        last = y;
+      }
+      return Math.round(last);
+    };
+
+    // Scroll like a person (mouse wheel) so smooth-scroll libraries such as Lenis stay
+    // in sync. Direct window.scrollTo() gets pulled back by them, making the page jump.
+    const scrollToY = async (targetY) => {
+      const { y, max } = await page.evaluate(() => ({
+        y: window.scrollY,
+        max: document.documentElement.scrollHeight - window.innerHeight,
+      }));
+      const target = Math.max(0, Math.min(max, Math.round(targetY)));
+      let remaining = target - y;
+      await page.mouse.move(WIDTH / 2, HEIGHT / 2);
+      while (Math.abs(remaining) > 1) {
+        const step = Math.sign(remaining) * Math.min(Math.abs(remaining), 900);
+        await page.mouse.wheel(0, step);
+        remaining -= step;
+        await page.waitForTimeout(60);
+      }
+      let now = await settle();
+      if (Math.abs(now - target) > 80) {
+        // The wheel was absorbed (e.g. by an inner scroll area): jump directly instead.
+        await page.evaluate((top) => window.scrollTo({ top, behavior: 'instant' }), target);
+        now = await settle();
+      }
+      return now;
+    };
+
+    // Text currently visible in the viewport (headings marked), for the agent to narrate.
+    const visibleContent = () =>
+      page.evaluate(() => {
+        const vh = window.innerHeight;
+        const lines = [];
+        let length = 0;
+        // Really on screen: the element (or its child) is what you'd hit at its centre,
+        // so text under overlays or on faded background layers is ignored.
+        const inFixedLayer = (el) => {
+          for (let node = el; node && node !== document.body; node = node.parentElement) {
+            if (getComputedStyle(node).position === 'fixed') return true;
+          }
+          return false;
+        };
+        const onTop = (el, r) => {
+          const x = Math.min(Math.max(r.left + r.width / 2, 1), window.innerWidth - 1);
+          const y = Math.min(Math.max(r.top + r.height / 2, 1), vh - 1);
+          const hit = document.elementFromPoint(x, y);
+          return !!hit && (el === hit || el.contains(hit) || hit.contains(el));
+        };
+        for (const el of document.querySelectorAll('h1, h2, h3, h4, p, li')) {
+          const r = el.getBoundingClientRect();
+          if (r.height === 0 || r.bottom < 60 || r.top > vh - 20) continue;
+          if (el.closest('header, nav, footer') || inFixedLayer(el) || !onTop(el, r)) continue;
+          const text = el.innerText.trim().replace(/\s+/g, ' ');
+          if (text.length < 3) continue;
+          const line = /^H\d$/.test(el.tagName) ? `## ${text}` : text;
+          if (lines.includes(line)) continue;
+          lines.push(line);
+          length += line.length;
+          if (length > 900) break;
+        }
+        return lines.join('\n');
+      });
 
     const goto = async (url) => {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
@@ -255,56 +335,56 @@ export async function createSiteBrowser({ room, websiteUrl, logger }) {
           }
         }),
 
+      /** Scroll the page; returns what is now visible so the agent can talk about it. */
       scroll: (direction) =>
         serial(async () => {
-          await page.evaluate((dir) => {
-            const step = Math.round(window.innerHeight * 0.8);
-            if (dir === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
-            else if (dir === 'bottom') window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
-            else window.scrollBy({ top: dir === 'up' ? -step : step, behavior: 'smooth' });
-          }, direction);
-          await page.waitForTimeout(600);
-          return { ok: true, scrollY: await page.evaluate(() => Math.round(window.scrollY)) };
-        }),
-
-      /** Scroll a piece of visible text into view and outline it for a few seconds. */
-      highlight: (text) =>
-        serial(async () => {
-          const target = page.getByText(text, { exact: false }).filter({ visible: true }).first();
-          if ((await target.count()) === 0) {
-            return { ok: false, error: `Could not find "${text}" on this page.` };
+          const { y, vh, max } = await page.evaluate(() => ({
+            y: window.scrollY,
+            vh: window.innerHeight,
+            max: document.documentElement.scrollHeight - window.innerHeight,
+          }));
+          const step = (direction === 'up' ? -1 : 1) * vh * 0.75;
+          const target = direction === 'top' ? 0 : direction === 'bottom' ? max : y + step;
+          let now = await scrollToY(target);
+          let visible = await visibleContent();
+          // Skip past purely decorative stretches (scroll animations) to the next readable content.
+          for (let i = 0; i < 8 && !visible && (direction === 'up' || direction === 'down'); i++) {
+            if ((direction === 'down' && now >= max - 5) || (direction === 'up' && now <= 5)) break;
+            now = await scrollToY(now + step);
+            visible = await visibleContent();
           }
-          // Scroll via the DOM: Playwright's actionability wait times out on animated sites.
-          await target.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'smooth' })).catch(() => {});
-          await page.waitForTimeout(700);
-          await target
-            .evaluate((el) => {
-              const r = el.getBoundingClientRect();
-              const box = document.createElement('div');
-              // Absolute (document) coordinates so the outline stays on the text if the page scrolls.
-              Object.assign(box.style, {
-                position: 'absolute',
-                left: `${r.left + window.scrollX - 8}px`,
-                top: `${r.top + window.scrollY - 6}px`,
-                width: `${r.width + 16}px`,
-                height: `${r.height + 12}px`,
-                border: '3px solid #f59e0b',
-                borderRadius: '10px',
-                boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.18)',
-                pointerEvents: 'none',
-                zIndex: '2147483647',
-                transition: 'opacity 0.4s',
-              });
-              document.body.appendChild(box);
-              setTimeout(() => {
-                box.style.opacity = '0';
-                setTimeout(() => box.remove(), 500);
-              }, 4500);
-            })
-            .catch(() => {});
-          return { ok: true };
+          return {
+            ok: true,
+            atTop: now <= 5,
+            atBottom: now >= max - 5,
+            visible: visible || '(mostly images or animation; no readable text in view)',
+          };
         }),
 
+      /**
+       * Find the part of the current page that best matches a topic (heading, tab,
+       * or a phrase), scroll it into view, outline it, and return what is visible.
+       */
+      showSection: (topic) =>
+        serial(async () => {
+          const found = await page.evaluate(findSectionInPage, topic);
+          if (!found) {
+            const { headings } = await describePage();
+            return {
+              ok: false,
+              error: `"${topic}" is not on this page. Sections here: ${headings.join(' | ') || 'none found'}.`,
+            };
+          }
+          const target = page.locator('[data-mm-target]').first();
+          await scrollToY(found.y - 140); // leave room for sticky site headers
+          // Tabs / chip strips (e.g. a carousel of solution areas): select it so its content shows.
+          if (found.clickable) {
+            await target.click({ timeout: 2000 }).catch(() => {});
+            await page.waitForTimeout(500);
+          }
+          await target.evaluate(drawOutline).catch(() => {});
+          return { ok: true, section: found.text, visible: (await visibleContent()) || found.text };
+        }),
       currentPage: () => serial(describePage),
     };
   } catch (error) {
@@ -312,4 +392,88 @@ export async function createSiteBrowser({ room, websiteUrl, logger }) {
     await browser.close().catch(() => {});
     throw error;
   }
+}
+
+/** In-page: mark and locate the element that best matches a topic. */
+function findSectionInPage(topic) {
+  document.querySelectorAll('[data-mm-target]').forEach((el) => el.removeAttribute('data-mm-target'));
+  const words = (text) =>
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9 ]+/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2);
+  const query = [...new Set(words(topic))];
+  const phrase = topic.toLowerCase().trim();
+  if (!query.length && !phrase) return null;
+
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    if (r.width === 0 || r.height === 0 || style.visibility === 'hidden' || style.display === 'none') return false;
+    // Opacity is not checked: sections often fade in only once scrolled to.
+    return !inFixedLayer(el);
+  };
+  // Fixed layers are sticky headers or decorative scenes (e.g. a 3D hero), not page sections.
+  const inFixedLayer = (el) => {
+    for (let node = el; node && node !== document.body; node = node.parentElement) {
+      if (getComputedStyle(node).position === 'fixed') return true;
+    }
+    return false;
+  };
+  const isTabLike = (el) =>
+    el.getAttribute('role') === 'tab' ||
+    !!el.closest('[role=tablist]') ||
+    (el.tagName === 'BUTTON' &&
+      el.getAttribute('type') !== 'submit' && // a bare <button> defaults to type=submit
+      !el.closest('form') &&
+      (el.parentElement?.querySelectorAll(':scope > button').length ?? 0) >= 3);
+
+  let best = null;
+  for (const el of document.querySelectorAll('h1, h2, h3, h4, h5, [role=heading], [role=tab], button, strong')) {
+    if (!isVisible(el) || el.closest('header, nav, footer')) continue;
+    const text = el.innerText.trim().replace(/\s+/g, ' ');
+    if (!text || text.length > 140) continue;
+    if (el.tagName === 'BUTTON' && !isTabLike(el)) continue;
+    const own = words(text);
+    const around = words((el.parentElement?.innerText ?? '').slice(0, 500));
+    let score = 0;
+    for (const w of query) {
+      if (own.includes(w)) score += 3;
+      else if (around.includes(w)) score += 1;
+    }
+    if (phrase && text.toLowerCase().includes(phrase)) score += 6;
+    if (/^H[1-4]$/.test(el.tagName)) score += 0.5;
+    score -= own.length * 0.05; // prefer a short, exact heading over a long sentence
+    if (!best || score > best.score) best = { el, score, text };
+  }
+  if (!best || best.score < 3) return null;
+
+  best.el.setAttribute('data-mm-target', '1');
+  const r = best.el.getBoundingClientRect();
+  return { text: best.text, y: r.top + window.scrollY, clickable: isTabLike(best.el) };
+}
+
+/** In-page: outline an element for a few seconds (document coordinates, so it scrolls with it). */
+function drawOutline(el) {
+  const r = el.getBoundingClientRect();
+  const box = document.createElement('div');
+  Object.assign(box.style, {
+    position: 'absolute',
+    left: `${r.left + window.scrollX - 8}px`,
+    top: `${r.top + window.scrollY - 6}px`,
+    width: `${r.width + 16}px`,
+    height: `${r.height + 12}px`,
+    border: '3px solid #f59e0b',
+    borderRadius: '10px',
+    boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.18)',
+    pointerEvents: 'none',
+    zIndex: '2147483647',
+    transition: 'opacity 0.4s',
+  });
+  document.body.appendChild(box);
+  setTimeout(() => {
+    box.style.opacity = '0';
+    setTimeout(() => box.remove(), 500);
+  }, 4500);
 }

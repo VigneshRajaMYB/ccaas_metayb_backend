@@ -42,6 +42,7 @@ export function buildApp({
   corsOrigins = [],
   trustProxy = false,
   rateLimit: rateLimitConfig = DEFAULT_RATE_LIMIT,
+  logger = true,
   knowledgeClients,
   maxLiveDemos = 3,
   livekit: livekitOverride,
@@ -185,6 +186,7 @@ export function buildApp({
     prefix: "/api/live-sessions",
     live,
     findUser: (id) => authRepo.findUserById(id),
+    rateLimit: rateLimitConfig,
   });
   app.register(livekitWebhookRoutes, {
     prefix: "/api/livekit",

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createAuthRepo } from './auth.repo.js';
+import { z } from 'zod';
 import {
+  agentStatusSchema,
   authUserSchema,
   errorSchema,
   loginResponseSchema,
@@ -103,6 +105,21 @@ export async function authRoutes(app, { db, rateLimit }) {
     },
   }, async (request) => auth.getProfile(request.user.sub));
 
+  app.patch('/me/status', {
+    preHandler: app.authenticate,
+    schema: {
+      tags: ['Auth'],
+      summary: 'Set live call availability (ready, busy or offline)',
+      security: [{ bearerAuth: [] }],
+      body: agentStatusSchema,
+      response: {
+        200: z.object({ agentStatus: z.enum(['ready', 'busy', 'offline']) }),
+        400: errorSchema,
+        401: errorSchema,
+      },
+    },
+  }, async (request) => auth.setAgentStatus(request.user.sub, request.body.status));
+
   app.post('/logout', {
     preHandler: app.authenticate,
     schema: {
@@ -114,6 +131,7 @@ export async function authRoutes(app, { db, rateLimit }) {
     },
   }, async (request, reply) => {
     await auth.logout({
+      userId: request.user.sub,
       jti: request.user.jti,
       expiresAt: new Date(request.user.exp * 1000),
       refreshJti: request.body?.refreshToken

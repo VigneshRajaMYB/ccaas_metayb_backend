@@ -13,6 +13,8 @@ export const liveSessionSchema = z.object({
   humanRequestedAt: z.iso.datetime().nullable(),
   humanAgentEmail: z.string().nullable(),
   humanJoinedAt: z.iso.datetime().nullable(),
+  departmentId: z.int().nullable(),
+  departmentName: z.string().nullable(),
   startedAt: z.iso.datetime().nullable(),
   endedAt: z.iso.datetime().nullable(),
 });
@@ -30,8 +32,24 @@ const queueQuerySchema = z.strictObject({
 /**
  * Team routes (login required): the human handover queue, joining and ending calls.
  */
-export async function liveSessionsRoutes(app, { live, findUser }) {
+export async function liveSessionsRoutes(app, { live, findUser, rateLimit }) {
+  // The workspace polls these every few seconds, which would exhaust the shared per-IP
+  // limit (and colleagues behind the same office IP). Limit them per signed-in user.
+  // The token is only decoded here; the route's authenticate hook still verifies it.
+  const pollLimit = (name) => ({
+    rateLimit: {
+      max: rateLimit?.pollMax ?? 1200,
+      timeWindow: rateLimit?.timeWindow ?? '15 minutes',
+      keyGenerator: (request) => {
+        const token = request.headers.authorization?.replace(/^Bearer\s+/i, '');
+        const sub = token ? app.jwt.decode(token)?.sub : null;
+        return `${name}:${sub ?? request.ip}`;
+      },
+    },
+  });
+
   app.get('/', {
+    config: pollLimit('queue'),
     preHandler: app.authenticate,
     schema: {
       tags: ['Live demos'],
@@ -41,6 +59,24 @@ export async function liveSessionsRoutes(app, { live, findUser }) {
       response: { 200: z.object({ sessions: z.array(liveSessionSchema) }), 401: errorSchema },
     },
   }, async (request) => ({ sessions: await live.listQueue(request.query.status) }));
+
+  app.get('/incoming', {
+    config: pollLimit('incoming'),
+    preHandler: app.authenticate,
+    schema: {
+      tags: ['Live demos'],
+      summary: "Calls waiting for the signed-in specialist (their departments, while they are ready). Poll it: it also keeps 'ready' alive",
+      security: [{ bearerAuth: [] }],
+      response: {
+        200: z.object({
+          agentStatus: z.enum(['ready', 'busy', 'offline']),
+          inCall: z.boolean(),
+          sessions: z.array(liveSessionSchema),
+        }),
+        401: errorSchema,
+      },
+    },
+  }, async (request) => live.listIncoming(request.user.sub));
 
   app.post('/:id/join', {
     preHandler: app.authenticate,
