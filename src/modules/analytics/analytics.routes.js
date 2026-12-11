@@ -4,6 +4,8 @@ import {
   listQuestionsResponseSchema,
   summaryQuerySchema,
   summaryResponseSchema,
+  listCallsQuerySchema,
+  listCallsResponseSchema,
 } from './analytics.schema.js';
 
 export async function analyticsRoutes(app, { analytics }) {
@@ -36,4 +38,19 @@ export async function analyticsRoutes(app, { analytics }) {
       },
     },
   }, async (request) => analytics.getSummary(request.query));
+
+  app.get('/calls', {
+    preHandler: app.authenticate,
+    schema: {
+      tags: ['Analytics'],
+      summary: 'Drill-down: every live call with its question counts (filter by department, product, date)',
+      security: [{ bearerAuth: [] }],
+      querystring: listCallsQuerySchema,
+      response: {
+        200: listCallsResponseSchema,
+        400: errorSchema,
+        401: errorSchema,
+      },
+    },
+  }, async (request) => ({ calls: await analytics.listCalls(request.query) }));
 }
