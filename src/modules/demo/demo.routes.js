@@ -145,10 +145,16 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, ra
       tags: ['Demo'],
       summary: 'Ask for a human specialist to join the live demo (website visitor)',
       params: z.strictObject({ sessionToken: z.string().min(1).max(512) }),
-      body: z.strictObject({ reason: z.string().trim().max(300).optional() }).nullish(),
+      body: z
+        .strictObject({
+          reason: z.string().trim().max(300).optional(),
+          departmentId: z.int().positive().optional(),
+        })
+        .nullish(),
       response: { 200: z.object({ status: z.string() }), 404: errorSchema, 409: errorSchema },
     },
-  }, async (request) => live.requestHumanByVisitor(request.params.sessionToken, request.body?.reason));
+  }, async (request) =>
+    live.requestHumanByVisitor(request.params.sessionToken, request.body?.reason, request.body?.departmentId));
 
   app.post('/:token/ask', {
     config: {

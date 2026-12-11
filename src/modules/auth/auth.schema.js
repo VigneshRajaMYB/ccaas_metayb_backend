@@ -27,6 +27,11 @@ export const authUserSchema = userSchema.extend({
   roleId: z.int().nullable(),
   department: z.string().nullable(),
   departmentId: z.int().nullable(),
+  agentStatus: z.enum(['ready', 'busy', 'offline']),
+});
+
+export const agentStatusSchema = z.strictObject({
+  status: z.enum(['ready', 'busy', 'offline']),
 });
 
 export const loginResponseSchema = z.object({

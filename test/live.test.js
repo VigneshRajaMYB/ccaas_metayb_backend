@@ -17,13 +17,24 @@ function setup({ live = 0, failRoom = false } = {}) {
       return { id, roomName: `demo-${id}` };
     },
     async getById(id) { return rows.get(id) ?? null; },
-    async requestHuman(id, reason) {
+    async requestHuman(id, reason, departmentId = null) {
       const row = rows.get(id);
       if (row?.status !== 'active') return false;
-      Object.assign(row, { status: 'human_requested', human_request_reason: reason });
+      Object.assign(row, { status: 'human_requested', human_request_reason: reason, department_id: departmentId });
       return true;
     },
-    async markHumanJoined(id, userId) { Object.assign(rows.get(id), { status: 'human_joined', human_agent_id: userId }); },
+    async markHumanJoined(id, userId) {
+      const row = rows.get(id);
+      const free = ['active', 'human_requested'].includes(row?.status);
+      if (!free && !(row?.status === 'human_joined' && row.human_agent_id === userId)) return false;
+      Object.assign(row, { status: 'human_joined', human_agent_id: userId });
+      return true;
+    },
+    async listDepartments() { return [{ id: 1, name: 'SALES' }, { id: 2, name: 'FINANCE' }]; },
+    async touchAgent(userId) { calls.push(['touch', userId]); },
+    async listIncomingForAgent(userId) {
+      return userId === 'ghost' ? null : { agentStatus: 'ready', inCall: false, sessions: [...rows.values()].filter((r) => r.status === 'human_requested') };
+    },
     async markEnded(id) { const row = rows.get(id); if (row) row.status = 'ended'; },
     async markEndedByRoom(room) { for (const row of rows.values()) if (row.room_name === room) row.status = 'ended'; },
     async listByStatus() { return [...rows.values()]; },
@@ -126,4 +137,43 @@ test('visitor tokens can chat (data) but not share their screen; specialists can
   const human = await grants('human');
   assert.equal(human.canPublishData, true);
   assert.ok(human.canPublishSources.includes('screen_share'));
+});
+
+test('a call can only be taken by one specialist; the same one may rejoin', async () => {
+  const { service } = setup();
+  await service.startSession({ product: PRODUCT, visitorName: 'A' });
+  const id = '3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e';
+
+  await service.joinAsHuman(id, { id: 'u1', email: 'one@metayb.ai' });
+  await assert.rejects(
+    service.joinAsHuman(id, { id: 'u2', email: 'two@metayb.ai' }),
+    (e) => e.statusCode === 409 && /already taken/.test(e.message),
+  );
+  const again = await service.joinAsHuman(id, { id: 'u1', email: 'one@metayb.ai' });
+  assert.equal(again.session.status, 'human_joined');
+});
+
+test('handover requests keep a valid department and drop unknown ones', async () => {
+  const valid = setup();
+  const join = await valid.service.startSession({ product: PRODUCT, visitorName: 'A' });
+  await valid.service.requestHumanByVisitor(join.sessionToken, 'invoice question', 2);
+  assert.equal([...valid.rows.values()][0].department_id, 2);
+
+  const unknown = setup();
+  const join2 = await unknown.service.startSession({ product: PRODUCT, visitorName: 'B' });
+  await unknown.service.requestHumanByVisitor(join2.sessionToken, 'x', 99);
+  assert.equal([...unknown.rows.values()][0].department_id, null);
+});
+
+test('incoming calls record the heartbeat and are formatted for the workspace', async () => {
+  const { service, calls } = setup();
+  const join = await service.startSession({ product: PRODUCT, visitorName: 'Priya' });
+  await service.requestHumanByVisitor(join.sessionToken, 'pricing', 1);
+
+  const incoming = await service.listIncoming('u1');
+  assert.ok(calls.some((c) => c[0] === 'touch' && c[1] === 'u1'));
+  assert.equal(incoming.agentStatus, 'ready');
+  assert.equal(incoming.sessions[0].visitorName, 'Priya');
+  assert.equal(incoming.sessions[0].departmentId, 1);
+  await assert.rejects(service.listIncoming('ghost'), (e) => e.statusCode === 401);
 });

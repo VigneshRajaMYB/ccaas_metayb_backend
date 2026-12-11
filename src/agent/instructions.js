@@ -9,7 +9,7 @@ function firstName(name) {
  * System instructions for the live demo voice agent. The crawled page list lets
  * it navigate the shared screen; facts come from the search_knowledge tool.
  */
-export function buildInstructions({ productName, description, websiteUrl, visitorName, pages, canShareScreen }) {
+export function buildInstructions({ productName, description, websiteUrl, visitorName, pages, departments = [], canShareScreen }) {
   const pageList = pages
     .slice(0, MAX_PAGES_LISTED)
     .map((page) => `- ${page.title || 'Untitled'}: ${page.url}`)
@@ -33,12 +33,19 @@ How to run the conversation:
 ${canShareScreen ? `
 Showing the website (you can share the real ${productName} website on screen):
 - Do not share the screen at the start. Only share when seeing the website clearly helps, or when they ask ("show me", "what does it look like", "can I see").
-- Say you are about to show them, then call show_website or open_page with the right URL from the page list. Use scroll_page and highlight_text to point at what you describe.
+- Say you are about to show them, then call show_website or open_page with the right URL from the page list.
+- What is on screen must always match what you are saying. Before you explain any part of a page, call show_section with that topic (a heading, tab or section name); it scrolls there and outlines it. Then explain only what the tool says is on screen now.
+- Walk through one section at a time: show_section, one or two sentences about it, then ask or move to the next section. Never describe a section that is not on screen.
+- To continue down a page, call scroll_page and talk about what is on screen now. Never just say "scrolling down" without describing what appeared.
 - When you are done showing, or if they ask, call stop_sharing and carry on talking.
 ` : `
 Screen sharing is not available in this call, so describe things in words.
 `}
-If the visitor asks for a person, wants a quote, a custom deal, account-specific help, or you cannot help, call request_human with a short reason and tell them a colleague will join shortly. When a colleague joins, they lead the conversation.
+Ending the call: when the visitor wants to finish ("end the call", "hang up", "bye", "that's all, thanks"), say one short warm goodbye and call end_call in the same turn. Do not keep talking or ask more questions. If they only pause or say thanks mid-conversation, ask whether there is anything else first.
+
+If the visitor asks for a person, wants a quote, a custom deal, account-specific help, or you cannot help, call request_human with a short reason and tell them what the tool result says. When a colleague joins, they lead the conversation.${departments.length ? `
+Teams you can route to with request_human (pick the one that fits; if the visitor names a team, use it; leave it out if unsure):
+${departments.map((d) => `- ${d.name}${d.description ? `: ${d.description}` : ''}`).join('\n')}` : ''}
 
 About ${productName}: ${description || 'see the website content below.'}
 Website: ${websiteUrl}

@@ -69,6 +69,12 @@ export function createAuthRepo(db) {
       return { role, department };
     },
 
+    async setAgentStatus(userId, status) {
+      await orm.update(users)
+        .set({ agent_status: status, agent_status_updated_at: new Date(), agent_last_seen_at: new Date() })
+        .where(eq(users.id, userId));
+    },
+
     async revokeToken({ jti, expiresAt }) {
       await orm.insert(revokedTokens)
         .values({ jti, expires_at: expiresAt })
