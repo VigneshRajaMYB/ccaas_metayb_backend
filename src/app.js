@@ -9,17 +9,29 @@ import { z } from 'zod';
 import { createAuthRepo } from './modules/auth/auth.repo.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { knowledgeRoutes } from './modules/knowledge/knowledge.routes.js';
+import { bookingsRoutes } from './modules/bookings/bookings.routes.js';
+import { demoRoutes } from './modules/demo/demo.routes.js';
+import { createDemoLinkCipher } from './modules/demo/demo-link.js';
+import { readLiveKitConfig } from './config/livekit.js';
+import { createLiveKitClient } from './modules/live/livekit.client.js';
+import { createLiveRepo } from './modules/live/live.repo.js';
+import { livekitWebhookRoutes, liveSessionsRoutes } from './modules/live/live.routes.js';
+import { createLiveService } from './modules/live/live.service.js';
+import { productsRoutes } from './modules/products/products.routes.js';
 
-export const DEFAULT_RATE_LIMIT = { timeWindow: '15 minutes', max: 100, loginMax: 5 };
+export const DEFAULT_RATE_LIMIT = { timeWindow: '15 minutes', max: 100, loginMax: 5, widgetMax: 20, liveSessionMax: 10 };
 
 export function buildApp({
   db,
   jwtSecret,
+  demoLinkSecret = jwtSecret,
   corsOrigins = [],
   trustProxy = false,
   rateLimit: rateLimitConfig = DEFAULT_RATE_LIMIT,
   logger = true,
   knowledgeClients,
+  maxLiveDemos = 3,
+  livekit: livekitOverride,
 }) {
   // trustProxy makes request.ip the real client IP behind a proxy (e.g. Render).
   const app = Fastify({ logger, trustProxy });
@@ -43,7 +55,7 @@ export function buildApp({
     openapi: {
       openapi: '3.1.0',
       info: { title: 'CCaaS Metayb API', version: '1.0.0' },
-      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'Knowledge' }],
+      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'Knowledge' }, { name: 'Products' }, { name: 'Demo' }, { name: 'Bookings' }, { name: 'Live demos' }],
       components: {
         securitySchemes: {
           bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
@@ -107,5 +119,23 @@ export function buildApp({
 
   app.register(authRoutes, { prefix: '/api/auth', db, rateLimit: rateLimitConfig });
   app.register(knowledgeRoutes, { prefix: '/api/knowledge', db, knowledgeClients });
+  const demoLink = createDemoLinkCipher(demoLinkSecret);
+
+  // LiveKit is created on first use, so the rest of the API runs without LiveKit settings.
+  let livekitClient = livekitOverride ?? null;
+  const getLiveKit = () => (livekitClient ??= createLiveKitClient(readLiveKitConfig()));
+  const live = createLiveService({
+    repo: createLiveRepo(db),
+    getLiveKit,
+    sessionLink: createDemoLinkCipher(demoLinkSecret, 'metamate-live-session'),
+    maxLiveDemos,
+    logger: app.log,
+  });
+
+  app.register(productsRoutes, { prefix: '/api/products', db, knowledgeClients, demoLink });
+  app.register(bookingsRoutes, { prefix: '/api/bookings', db });
+  app.register(demoRoutes, { prefix: '/api/demo', db, demoLink, knowledgeClients, live, rateLimit: rateLimitConfig });
+  app.register(liveSessionsRoutes, { prefix: '/api/live-sessions', live, findUser: (id) => authRepo.findUserById(id) });
+  app.register(livekitWebhookRoutes, { prefix: '/api/livekit', live, getLiveKit });
   return app;
 }

@@ -27,3 +27,41 @@ services:
         value: "true"
       - key: JWT_SECRET
         generateValue: true
+      - key: DEMO_LINK_SECRET
+        generateValue: true
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: MAX_LIVE_DEMOS
+        value: "3"
+
+  # Voice agent for live demos (LiveKit Agents + headless Chromium screen share).
+  # Needs roughly 1 GB RAM per 2-3 concurrent calls, so it can't run on the free plan.
+  - type: worker
+    name: ccaas-metayb-agent
+    runtime: docker
+    dockerfilePath: ./Dockerfile.agent
+    plan: standard
+    region: singapore
+    envVars:
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_IP
+        sync: false
+      - key: DB_PORT
+        sync: false
+      - key: DB_DATABASE
+        sync: false
+      - key: DB_SSL_REQUIRED
+        value: "true"
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false

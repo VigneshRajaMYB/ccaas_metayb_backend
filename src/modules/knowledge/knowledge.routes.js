@@ -13,11 +13,12 @@ import {
   listSourcesQuerySchema,
   searchRequestSchema,
   searchResponseSchema,
+  sourcePagesResponseSchema,
   sourceParamsSchema,
 } from './knowledge.schema.js';
 import { createKnowledgeService } from './knowledge.service.js';
 
-function createLazyClients(overrides = {}) {
+export function createLazyClients(overrides = {}) {
   let cached = null;
   return () => {
     if (cached) return cached;
@@ -109,6 +110,21 @@ export async function knowledgeRoutes(app, { db, knowledgeClients }) {
       },
     },
   }, async (request) => service.getSource(request.params.id));
+
+  app.get('/sources/:id/pages', {
+    preHandler: app.authenticate,
+    schema: {
+      tags: ['Knowledge'],
+      summary: 'Preview the crawled pages and stored text of a knowledge source',
+      security: [{ bearerAuth: [] }],
+      params: sourceParamsSchema,
+      response: {
+        200: sourcePagesResponseSchema,
+        401: errorSchema,
+        404: errorSchema,
+      },
+    },
+  }, async (request) => service.getSourcePages(request.params.id));
 
   app.delete('/sources/:id', {
     preHandler: app.authenticate,

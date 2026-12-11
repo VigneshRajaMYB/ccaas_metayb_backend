@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const crawlRequestSchema = z.strictObject({
   url: z.url(),
-  departmentId: z.int().positive(),
+  departmentId: z.int().positive().optional(),
   maxPages: z.int().min(1).max(500).default(50),
   maxDepth: z.int().min(0).max(5).default(2),
   allowPatterns: z.array(z.string().min(1)).max(20).optional(),
@@ -10,7 +10,7 @@ export const crawlRequestSchema = z.strictObject({
 
 export const knowledgeSourceSchema = z.object({
   id: z.uuid(),
-  departmentId: z.int().positive(),
+  departmentId: z.int().positive().nullable(),
   createdBy: z.uuid().nullable(),
   rootUrl: z.string(),
   status: z.string(),
@@ -21,6 +21,15 @@ export const knowledgeSourceSchema = z.object({
   errorMessage: z.string().nullable(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
+});
+
+export const sourcePagesResponseSchema = z.object({
+  source: knowledgeSourceSchema,
+  pages: z.array(z.object({
+    url: z.string(),
+    title: z.string().nullable(),
+    content: z.string(),
+  })),
 });
 
 export const listSourcesQuerySchema = z.strictObject({
@@ -41,7 +50,7 @@ export const searchRequestSchema = z.strictObject({
 export const chunkMatchSchema = z.object({
   id: z.uuid(),
   sourceId: z.uuid(),
-  departmentId: z.int().positive(),
+  departmentId: z.int().positive().nullable(),
   pageUrl: z.string(),
   pageTitle: z.string().nullable(),
   chunkIndex: z.int(),
