@@ -17,6 +17,9 @@ import * as silero from '@livekit/agents-plugin-silero';
 import { z } from 'zod';
 import { createDbPool } from '../config/db.js';
 import { readAgentConfig, readLiveKitConfig } from '../config/livekit.js';
+import { isSmallTalk } from '../modules/analytics/analytics.classify.js';
+import { createAnalyticsRepo } from '../modules/analytics/analytics.repo.js';
+import { createAnalyticsService } from '../modules/analytics/analytics.service.js';
 import { createEmbeddingsClient } from '../modules/knowledge/embeddings.client.js';
 import { createKnowledgeRepo } from '../modules/knowledge/knowledge.repo.js';
 import { createKnowledgeService } from '../modules/knowledge/knowledge.service.js';
@@ -45,6 +48,7 @@ function getShared(config) {
       liveRepo: createLiveRepo(db),
       productsRepo: createProductsRepo(db),
       knowledge: createKnowledgeService({ repo: createKnowledgeRepo(db), getClients: () => ({ embeddings }) }),
+      analytics: createAnalyticsService({ repo: createAnalyticsRepo(db) }),
       embeddings,
     };
   }
@@ -61,7 +65,7 @@ export default defineAgent({
   entry: async (ctx) => {
     const logger = log();
     const config = readAgentConfig();
-    const { liveRepo, productsRepo, knowledge } = getShared(config);
+    const { liveRepo, productsRepo, knowledge, analytics } = getShared(config);
 
     let sessionId;
     try {
@@ -79,7 +83,7 @@ export default defineAgent({
       logger.warn({ sessionId }, 'Refusing dispatch: product has no crawled knowledge');
       return;
     }
-    const { pages } = await knowledge.getSourcePages(product.source_id);
+    const { source, pages } = await knowledge.getSourcePages(product.source_id);
     // Loaded per call, so department changes apply without restarting the worker.
     const departments = await liveRepo.listDepartments().catch(() => []);
 
@@ -162,6 +166,30 @@ export default defineAgent({
     let humanRequested = call.status === 'human_requested' || call.status === 'human_joined';
     let paused = false;
 
+    // --- question analytics: one row per visitor turn (spoken or typed), saved once
+    // the next turn starts or the call ends, so it holds every knowledge search
+    // and every reply sentence. Failures are logged and never affect the call.
+    const recordQuestion = (entry) =>
+      analytics
+        .recordQuestion({
+          channel: 'live_call',
+          liveSessionId: sessionId,
+          productId: product.id,
+          askedBy: call.visitor_name,
+          ...entry,
+          // The product's department, unless a handover routed it to another team.
+          departmentId: entry.departmentId ?? source.departmentId ?? undefined,
+        })
+        .catch((error) => logger.warn({ err: error }, 'Could not record question analytics'));
+    let turn = null;
+    const flushTurn = () => {
+      if (!turn) return Promise.resolve();
+      const { question, matches, searched, replies, category, departmentId } = turn;
+      turn = null;
+      return recordQuestion({ question, matches, searched, category, departmentId, answerSnippet: replies.join(' ') });
+    };
+    ctx.addShutdownCallback(flushTurn);
+
     const tools = {
       search_knowledge: llm.tool({
         description:
@@ -169,6 +197,10 @@ export default defineAgent({
         parameters: z.object({ query: z.string().describe('What to look up, in a few words') }),
         execute: async ({ query }) => {
           const matches = await knowledge.search({ query, sourceId: product.source_id, topK: 5 });
+          if (turn) {
+            turn.searched = true;
+            turn.matches.push(...matches.map((match) => ({ similarity: match.similarity })));
+          }
           if (!matches.length) return 'Nothing relevant was found on the website.';
           return matches
             .map((m) => `[${m.pageTitle ?? 'Page'}] (${m.pageUrl})\n${m.content.slice(0, 1200)}`)
@@ -198,6 +230,10 @@ export default defineAgent({
             return 'A colleague is already in or on the way to this call.';
           }
           humanRequested = true;
+          // The department the handover was routed to (the chosen team, else the product's).
+          const routedTo = (await liveRepo.getById(sessionId).catch(() => null))?.department_id ?? undefined;
+          if (turn) Object.assign(turn, { category: 'escalation', departmentId: routedTo });
+          else recordQuestion({ question: reason, category: 'escalation', searched: false, departmentId: routedTo });
           publish({ type: 'human_requested', reason, by: 'agent' });
 
           const ready = await liveRepo.countReadyAgents(team?.id ?? null).catch(() => null);
@@ -320,6 +356,18 @@ export default defineAgent({
       stt: config.stt,
       llm: config.llm,
       tts: config.tts,
+    });
+
+    session.on(voice.AgentSessionEventTypes.ConversationItemAdded, ({ item }) => {
+      const text = item.textContent?.trim();
+      if (item.role === 'user') {
+        flushTurn();
+        turn = text && !isSmallTalk(text)
+          ? { question: text, matches: [], searched: false, replies: [], category: undefined }
+          : null;
+      } else if (item.role === 'assistant' && turn && text) {
+        turn.replies.push(text);
+      }
     });
 
     await session.start({
