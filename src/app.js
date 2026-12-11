@@ -37,7 +37,6 @@ export const DEFAULT_RATE_LIMIT = {
 export function buildApp({
   db,
   jwtSecret,
-  logger = true,
   demoLinkSecret = jwtSecret,
   corsOrigins = [],
   trustProxy = false,
