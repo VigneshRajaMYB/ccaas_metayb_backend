@@ -43,7 +43,7 @@ Screen sharing is not available in this call, so describe things in words.
 `}
 Ending the call: when the visitor wants to finish ("end the call", "hang up", "bye", "that's all, thanks"), say one short warm goodbye and call end_call in the same turn. Do not keep talking or ask more questions. If they only pause or say thanks mid-conversation, ask whether there is anything else first.
 
-If the visitor asks for a person, wants a quote, a custom deal, account-specific help, or you cannot help, call request_human with a short reason and tell them what the tool result says. When a colleague joins, they lead the conversation.${departments.length ? `
+If the visitor asks for a person, wants a quote, a custom deal, account-specific help, or you cannot help, call request_human with a short reason and tell them what the tool result says. When a colleague joins, you hand the visitor over and leave the call, so the two of them can talk face to face.${departments.length ? `
 Teams you can route to with request_human (pick the one that fits; if the visitor names a team, use it; leave it out if unsure):
 ${departments.map((d) => `- ${d.name}${d.description ? `: ${d.description}` : ''}`).join('\n')}` : ''}
 

@@ -3,6 +3,7 @@ import jwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
+import websocket from "@fastify/websocket";
 import Fastify from "fastify";
 import {
   jsonSchemaTransform,
@@ -24,6 +25,7 @@ import {
   liveSessionsRoutes,
 } from "./modules/live/live.routes.js";
 import { createLiveService } from "./modules/live/live.service.js";
+import { createLiveEvents, WS_PROTOCOL } from "./modules/live/live.events.js";
 import { productsRoutes } from "./modules/products/products.routes.js";
 
 export const DEFAULT_RATE_LIMIT = {
@@ -44,6 +46,7 @@ export function buildApp({
   logger = true,
   knowledgeClients,
   maxLiveDemos = 3,
+  maxCallMinutes = 12,
   livekit: livekitOverride,
 }) {
   // trustProxy makes request.ip the real client IP behind a proxy (e.g. Render).
@@ -55,6 +58,15 @@ export function buildApp({
     origin: corsOrigins,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "Accept"],
+  });
+
+  // WebSockets (live call push). The browser offers our protocol name plus its access
+  // token as protocols; we answer with the protocol name only.
+  app.register(websocket, {
+    options: {
+      maxPayload: 4096,
+      handleProtocols: (protocols) => (protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false),
+    },
   });
 
   // Per-IP limit on every route; stricter per-route limits (e.g. login) override it.
@@ -159,10 +171,13 @@ export function buildApp({
   const getLiveKit = () =>
     (livekitClient ??= createLiveKitClient(readLiveKitConfig()));
   const live = createLiveService({
-    repo: createLiveRepo(db),
+    // A call can't last longer than the limit, so after it (plus a little slack) it no longer holds a slot.
+    repo: createLiveRepo(db, { staleAfterMs: (maxCallMinutes + 3) * 60_000 }),
     getLiveKit,
     sessionLink: createDemoLinkCipher(demoLinkSecret, "metamate-live-session"),
+    productLink: demoLink,
     maxLiveDemos,
+    maxCallMinutes,
     logger: app.log,
   });
 
@@ -181,9 +196,17 @@ export function buildApp({
     live,
     rateLimit: rateLimitConfig,
   });
+  const liveEvents = createLiveEvents({ db, logger: app.log });
+  app.addHook("onReady", async () => {
+    liveEvents.start();
+  });
+  app.addHook("onClose", async () => liveEvents.close());
+
   app.register(liveSessionsRoutes, {
     prefix: "/api/live-sessions",
     live,
+    liveEvents,
+    corsOrigins,
     findUser: (id) => authRepo.findUserById(id),
     rateLimit: rateLimitConfig,
   });

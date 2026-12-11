@@ -166,6 +166,7 @@ export const liveSessions = pgTable('live_sessions', {
   human_requested_at: timestamp('human_requested_at', { withTimezone: true }),
   human_agent_id: uuid('human_agent_id').references(() => users.id),
   human_joined_at: timestamp('human_joined_at', { withTimezone: true }),
+  human_last_seen_at: timestamp('human_last_seen_at', { withTimezone: true }),
   department_id: integer('department_id').references(() => departmentMaster.id),
   started_at: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   ended_at: timestamp('ended_at', { withTimezone: true }),
