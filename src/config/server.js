@@ -14,6 +14,8 @@ const serverEnv = z.object({
   WIDGET_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
   LIVE_SESSION_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   MAX_LIVE_DEMOS: z.coerce.number().int().positive().default(3),
+  // Longest a live demo may run; the agent says goodbye and closes the call at this point.
+  AGENT_MAX_CALL_MINUTES: z.coerce.number().int().min(5).max(120).default(12),
 });
 
 export function readServerConfig() {
@@ -27,6 +29,7 @@ export function readServerConfig() {
     corsOrigins,
     trustProxy: config.TRUST_PROXY === 'true',
     maxLiveDemos: config.MAX_LIVE_DEMOS,
+    maxCallMinutes: config.AGENT_MAX_CALL_MINUTES,
     rateLimit: {
       timeWindow: config.RATE_LIMIT_WINDOW,
       max: config.RATE_LIMIT_MAX,

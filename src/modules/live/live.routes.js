@@ -1,3 +1,4 @@
+import { WS_PROTOCOL } from './live.events.js';
 import { z } from 'zod';
 import { errorSchema } from '../auth/auth.schema.js';
 
@@ -32,7 +33,7 @@ const queueQuerySchema = z.strictObject({
 /**
  * Team routes (login required): the human handover queue, joining and ending calls.
  */
-export async function liveSessionsRoutes(app, { live, findUser, rateLimit }) {
+export async function liveSessionsRoutes(app, { live, liveEvents, corsOrigins = [], findUser, rateLimit }) {
   // The workspace polls these every few seconds, which would exhaust the shared per-IP
   // limit (and colleagues behind the same office IP). Limit them per signed-in user.
   // The token is only decoded here; the route's authenticate hook still verifies it.
@@ -46,6 +47,28 @@ export async function liveSessionsRoutes(app, { live, findUser, rateLimit }) {
         return `${name}:${sub ?? request.ip}`;
       },
     },
+  });
+
+  // Real-time push for the specialists' workspaces: "a call changed, refetch your list".
+  app.get('/events', {
+    websocket: true,
+    schema: { hide: true },
+    preValidation: async (request, reply) => {
+      const origin = request.headers.origin;
+      if (origin && corsOrigins.length && !corsOrigins.includes(origin)) {
+        return reply.code(403).send({ statusCode: 403, error: 'Forbidden', message: 'Origin not allowed' });
+      }
+      // Protocols offered: "metamate.v1, <access token>".
+      const offered = String(request.headers['sec-websocket-protocol'] ?? '')
+        .split(',')
+        .map((p) => p.trim());
+      const token = offered.includes(WS_PROTOCOL) ? offered.find((p) => p && p !== WS_PROTOCOL) : null;
+      if (token) request.headers.authorization = `Bearer ${token}`;
+    },
+    preHandler: app.authenticate,
+  }, (socket) => {
+    if (liveEvents) liveEvents.add(socket);
+    else socket.close(1011, 'Unavailable');
   });
 
   app.get('/', {
@@ -96,6 +119,21 @@ export async function liveSessionsRoutes(app, { live, findUser, rateLimit }) {
     const user = await findUser(request.user.sub);
     if (!user) throw Object.assign(new Error('User not found'), { statusCode: 401 });
     return live.joinAsHuman(request.params.id, { id: user.id, email: user.email });
+  });
+
+  app.post('/:id/heartbeat', {
+    preHandler: app.authenticate,
+    config: pollLimit('heartbeat'),
+    schema: {
+      tags: ['Live demos'],
+      summary: "The specialist's call page is still open (sent every 20 seconds)",
+      security: [{ bearerAuth: [] }],
+      params: paramsSchema,
+      response: { 401: errorSchema, 409: errorSchema },
+    },
+  }, async (request, reply) => {
+    await live.heartbeat(request.params.id, request.user.sub);
+    return reply.code(204).send();
   });
 
   app.post('/:id/end', {

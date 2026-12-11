@@ -3,7 +3,19 @@ import { and, asc, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 import { createOrm, departmentMaster, liveSessions, products, users } from '../../db/index.js';
 
 // Sessions older than this no longer count as "live", even if no end event arrived.
-const STALE_AFTER_MS = 2 * 60 * 60 * 1000;
+// The app passes the call time limit plus a little slack.
+const DEFAULT_STALE_AFTER_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * SQL condition: the user (alias `u`) is in a call right now. Their call page checks in
+ * every 20 seconds, so a closed tab stops counting within a minute.
+ */
+const IN_CALL = `
+  EXISTS (
+    SELECT 1 FROM live_sessions c
+    WHERE c.human_agent_id = u.id AND c.status = 'human_joined'
+      AND c.human_last_seen_at > now() - interval '60 seconds'
+  )`;
 
 /**
  * SQL condition: the user (alias `u`) can take a call right now. They chose "ready",
@@ -13,11 +25,7 @@ const STALE_AFTER_MS = 2 * 60 * 60 * 1000;
 const READY_AGENT = `
   u.agent_status = 'ready'
   AND u.agent_last_seen_at > now() - interval '30 seconds'
-  AND NOT EXISTS (
-    SELECT 1 FROM live_sessions c
-    WHERE c.human_agent_id = u.id AND c.status = 'human_joined'
-      AND c.started_at > now() - interval '2 hours'
-  )`;
+  AND NOT ${IN_CALL}`;
 
 const columns = {
   id: liveSessions.id,
@@ -62,7 +70,7 @@ export function formatLiveSession(row) {
 /**
  * Drizzle repository for live demo sessions.
  */
-export function createLiveRepo(db) {
+export function createLiveRepo(db, { staleAfterMs = DEFAULT_STALE_AFTER_MS } = {}) {
   const orm = createOrm(db);
   const select = () =>
     orm
@@ -72,7 +80,7 @@ export function createLiveRepo(db) {
       .leftJoin(users, eq(users.id, liveSessions.human_agent_id))
       .leftJoin(departmentMaster, eq(departmentMaster.id, liveSessions.department_id));
 
-  const notStale = () => gt(liveSessions.started_at, new Date(Date.now() - STALE_AFTER_MS));
+  const notStale = () => gt(liveSessions.started_at, new Date(Date.now() - staleAfterMs));
 
   return {
     async create({ productId, visitorName, visitorEmail }) {
@@ -93,12 +101,26 @@ export function createLiveRepo(db) {
       return row ?? null;
     },
 
+    /** Calls the AI is in (it leaves once a specialist takes over), for the concurrency limit. */
     async countLive() {
       const rows = await orm
         .select({ id: liveSessions.id })
         .from(liveSessions)
-        .where(and(ne(liveSessions.status, 'ended'), notStale()));
+        .where(and(inArray(liveSessions.status, ['active', 'human_requested']), notStale()));
       return rows.length;
+    },
+
+    /** Calls still counted as live, so they can be checked against LiveKit's real rooms. */
+    async listOpen() {
+      return orm
+        .select({
+          id: liveSessions.id,
+          room_name: liveSessions.room_name,
+          started_at: liveSessions.started_at,
+          visitor_email: liveSessions.visitor_email,
+        })
+        .from(liveSessions)
+        .where(and(ne(liveSessions.status, 'ended'), notStale()));
     },
 
     async listByStatus(statuses) {
@@ -136,7 +158,7 @@ export function createLiveRepo(db) {
     async markHumanJoined(id, userId) {
       const updated = await orm
         .update(liveSessions)
-        .set({ status: 'human_joined', human_agent_id: userId, human_joined_at: new Date() })
+        .set({ status: 'human_joined', human_agent_id: userId, human_joined_at: new Date(), human_last_seen_at: new Date() })
         .where(and(
           eq(liveSessions.id, id),
           or(
@@ -148,16 +170,18 @@ export function createLiveRepo(db) {
       return updated.length > 0;
     },
 
-    /** The specialist left the room: the AI is leading again (and they are free). */
-    async markHumanLeft(id, userId) {
-      await orm
+    /** The specialist's call page is still open. False if it isn't their call (or it ended). */
+    async touchHuman(id, userId) {
+      const updated = await orm
         .update(liveSessions)
-        .set({ status: 'active' })
+        .set({ human_last_seen_at: new Date() })
         .where(and(
           eq(liveSessions.id, id),
           eq(liveSessions.status, 'human_joined'),
           eq(liveSessions.human_agent_id, userId),
-        ));
+        ))
+        .returning({ id: liveSessions.id });
+      return updated.length > 0;
     },
 
     async listDepartments() {
@@ -198,11 +222,7 @@ export function createLiveRepo(db) {
       const { rows: [agent] } = await db.query(
         `SELECT u.agent_status,
                 (${READY_AGENT}) AS ready,
-                EXISTS (
-                  SELECT 1 FROM live_sessions c
-                  WHERE c.human_agent_id = u.id AND c.status = 'human_joined'
-                    AND c.started_at > now() - interval '2 hours'
-                ) AS in_call,
+                ${IN_CALL} AS in_call,
                 COALESCE(array_agg(m.department_id) FILTER (WHERE m.department_id IS NOT NULL), '{}') AS department_ids
          FROM users u
          LEFT JOIN user_department_mapping m ON m.user_id = u.id AND m.active

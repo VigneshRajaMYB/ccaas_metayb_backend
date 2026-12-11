@@ -118,6 +118,8 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, an
       body: z.strictObject({
         visitorName: z.string().trim().min(1).max(120),
         visitorEmail: z.email().max(254).optional(),
+        // The visitor's last call from this browser; it is ended when this one starts.
+        previousSessionToken: z.string().min(1).max(512).optional(),
       }),
       response: {
         201: z.object({
@@ -125,6 +127,8 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, an
           participantToken: z.string(),
           sessionToken: z.string(),
           productName: z.string(),
+          maxCallMinutes: z.number().int(),
+          endsAt: z.string(),
         }),
         400: errorSchema,
         404: errorSchema,
@@ -138,6 +142,32 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, an
     const join = await live.startSession({ product, ...request.body });
     return reply.code(201).send(join);
   });
+
+  // /video-meet?token=<sessionToken>: the visitor's own link to their call. Opening it
+  // (or refreshing) gets a fresh LiveKit token for the same call.
+  app.post('/meet/:sessionToken/join', {
+    config: { rateLimit: { max: 30, timeWindow: rateLimit.timeWindow } },
+    schema: {
+      tags: ['Demo'],
+      summary: 'Join (or rejoin) a live demo from its meeting link (website visitor)',
+      params: z.strictObject({ sessionToken: z.string().min(1).max(512) }),
+      response: {
+        200: z.object({
+          livekitUrl: z.string(),
+          participantToken: z.string(),
+          sessionToken: z.string(),
+          productName: z.string(),
+          visitorName: z.string(),
+          status: z.string(),
+          maxCallMinutes: z.number().int(),
+          endsAt: z.string().nullable(),
+          demoToken: z.string(),
+        }),
+        404: errorSchema,
+        410: errorSchema,
+      },
+    },
+  }, async (request) => live.joinAsVisitor(request.params.sessionToken));
 
   app.post('/sessions/:sessionToken/human', {
     config: { rateLimit: { max: 10, timeWindow: rateLimit.timeWindow } },
