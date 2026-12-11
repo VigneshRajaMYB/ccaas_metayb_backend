@@ -65,6 +65,7 @@ export function createLiveService({
       await getLiveKit().deleteRoom(session.room_name);
     } catch (error) {
       logger?.warn({ err: error, sessionId: session.id }, 'Could not delete LiveKit room');
+      throw httpError(502, 'Could not end the call. Please try again.');
     }
   };
 
@@ -232,6 +233,12 @@ export function createLiveService({
       const session = await repo.getById(id);
       if (!session) throw httpError(404, 'This call was not found');
       await closeCall(session);
+    },
+
+    async endSessionByVisitor(sessionToken) {
+      const id = sessionLink.decryptId(sessionToken);
+      if (!id) throw httpError(404, 'This call was not found');
+      await this.endSession(id);
     },
 
     /** The specialist's call page is still open (keeps them "in a call"). */

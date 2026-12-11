@@ -213,6 +213,13 @@ export function buildApp({
     demoAuthCipher,
   });
   const mailConfig = mailConfigOverride ?? readMailConfig();
+
+
+  if (!mailClientOverride && !mailConfig.enabled) {
+    app.log.warn('Booking emails are disabled: MAILTRAP_API_TOKEN is not configured');
+  } else if (!mailClientOverride && mailConfig.mode === 'sandbox') {
+    app.log.warn('Booking emails are sent to the Mailtrap sandbox and will not reach customers');
+  }
   const mailClient =
     mailClientOverride ??
     (mailConfig.enabled

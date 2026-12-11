@@ -25,6 +25,10 @@ The server verifies its PostgreSQL connection before listening on `127.0.0.1:300
 
 Registration and login accept JSON with `email` and `password` fields. Passwords must be 12–128 characters. They are stored as salted scrypt hashes.
 
+## Booking emails
+
+Mailtrap sandbox mode captures booking confirmations and reminders in the Mailtrap inbox; it does not deliver them to customers. To deliver customer emails, verify a sending domain in Mailtrap and configure the API server with `MAILTRAP_MODE=live`, a Mailtrap Sending API token in `MAILTRAP_API_TOKEN`, and a `MAILTRAP_FROM_EMAIL` on that verified domain. Set `PUBLIC_APP_URL` to the public frontend URL so reminder links work for customers, and restart the API after updating its environment. Check the API logs and Mailtrap sending activity if delivery fails. Booking creation can succeed even if its confirmation email fails.
+
 ## Source layout
 
 | Path | Responsibility |

@@ -182,6 +182,19 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, an
     },
   }, async (request) => live.joinAsVisitor(request.params.sessionToken));
 
+  app.post('/sessions/:sessionToken/end', {
+    config: { rateLimit: { max: 30, timeWindow: rateLimit.timeWindow } },
+    schema: {
+      tags: ['Demo'],
+      summary: 'End the visitor call for everyone',
+      params: z.strictObject({ sessionToken: z.string().min(1).max(512) }),
+      response: { 404: errorSchema, 502: errorSchema },
+    },
+  }, async (request, reply) => {
+    await live.endSessionByVisitor(request.params.sessionToken);
+    return reply.code(204).send();
+  });
+
   app.post('/sessions/:sessionToken/human', {
     config: { rateLimit: { max: 10, timeWindow: rateLimit.timeWindow } },
     schema: {
