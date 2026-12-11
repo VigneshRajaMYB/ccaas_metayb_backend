@@ -1,26 +1,49 @@
-import cors from '@fastify/cors';
-import jwt from '@fastify/jwt';
-import rateLimit from '@fastify/rate-limit';
-import swagger from '@fastify/swagger';
-import swaggerUi from '@fastify/swagger-ui';
-import Fastify from 'fastify';
-import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
-import { z } from 'zod';
-import { createAuthRepo } from './modules/auth/auth.repo.js';
-import { authRoutes } from './modules/auth/auth.routes.js';
-import { knowledgeRoutes } from './modules/knowledge/knowledge.routes.js';
-import { livekitRoutes } from './modules/livekit/livekit.routes.js';
+import cors from "@fastify/cors";
+import jwt from "@fastify/jwt";
+import rateLimit from "@fastify/rate-limit";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
+import Fastify from "fastify";
+import {
+  jsonSchemaTransform,
+  serializerCompiler,
+  validatorCompiler,
+} from "fastify-type-provider-zod";
+import { z } from "zod";
+import { createAuthRepo } from "./modules/auth/auth.repo.js";
+import { authRoutes } from "./modules/auth/auth.routes.js";
+import { knowledgeRoutes } from "./modules/knowledge/knowledge.routes.js";
+import { bookingsRoutes } from "./modules/bookings/bookings.routes.js";
+import { demoRoutes } from "./modules/demo/demo.routes.js";
+import { createDemoLinkCipher } from "./modules/demo/demo-link.js";
+import { readLiveKitConfig } from "./config/livekit.js";
+import { createLiveKitClient } from "./modules/live/livekit.client.js";
+import { createLiveRepo } from "./modules/live/live.repo.js";
+import {
+  livekitWebhookRoutes,
+  liveSessionsRoutes,
+} from "./modules/live/live.routes.js";
+import { createLiveService } from "./modules/live/live.service.js";
+import { productsRoutes } from "./modules/products/products.routes.js";
 
-export const DEFAULT_RATE_LIMIT = { timeWindow: '15 minutes', max: 100, loginMax: 5 };
+export const DEFAULT_RATE_LIMIT = {
+  timeWindow: "15 minutes",
+  max: 100,
+  loginMax: 5,
+  widgetMax: 20,
+  liveSessionMax: 10,
+};
 
 export function buildApp({
   db,
   jwtSecret,
+  demoLinkSecret = jwtSecret,
   corsOrigins = [],
   trustProxy = false,
   rateLimit: rateLimitConfig = DEFAULT_RATE_LIMIT,
   knowledgeClients,
-  logger = true,
+  maxLiveDemos = 3,
+  livekit: livekitOverride,
 }) {
   // trustProxy makes request.ip the real client IP behind a proxy (e.g. Render).
   const app = Fastify({ logger, trustProxy });
@@ -29,8 +52,8 @@ export function buildApp({
 
   app.register(cors, {
     origin: corsOrigins,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "Accept"],
   });
 
   // Per-IP limit on every route; stricter per-route limits (e.g. login) override it.
@@ -42,72 +65,130 @@ export function buildApp({
 
   app.register(swagger, {
     openapi: {
-      openapi: '3.1.0',
-      info: { title: 'CCaaS Metayb API', version: '1.0.0' },
-      tags: [{ name: 'Health' }, { name: 'Auth' }, { name: 'Knowledge' }, { name: 'LiveKit' }],
+      openapi: "3.1.0",
+      info: { title: "CCaaS Metayb API", version: "1.0.0" },
+      tags: [
+        { name: "Health" },
+        { name: "Auth" },
+        { name: "Knowledge" },
+        { name: "Products" },
+        { name: "Demo" },
+        { name: "Bookings" },
+        { name: "Live demos" },
+      ],
       components: {
         securitySchemes: {
-          bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+          bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" },
         },
       },
     },
     transform: jsonSchemaTransform,
   });
-  app.register(swaggerUi, { routePrefix: '/docs' });
-  app.register(jwt, { secret: jwtSecret, sign: { expiresIn: '1h' } });
+  app.register(swaggerUi, { routePrefix: "/docs" });
+  app.register(jwt, { secret: jwtSecret, sign: { expiresIn: "1h" } });
 
   const authRepo = createAuthRepo(db);
-  app.decorate('authenticate', async function authenticate(request, reply) {
+  app.decorate("authenticate", async function authenticate(request, reply) {
     try {
       await request.jwtVerify();
     } catch {
       return reply.code(401).send({
         statusCode: 401,
-        error: 'Unauthorized',
-        message: 'Invalid or missing access token',
+        error: "Unauthorized",
+        message: "Invalid or missing access token",
       });
     }
 
-    if (request.user.typ !== 'access') {
+    if (request.user.typ !== "access") {
       return reply.code(401).send({
         statusCode: 401,
-        error: 'Unauthorized',
-        message: 'Invalid or missing access token',
+        error: "Unauthorized",
+        message: "Invalid or missing access token",
       });
     }
 
     if (await authRepo.isTokenRevoked(request.user.jti)) {
       return reply.code(401).send({
         statusCode: 401,
-        error: 'Unauthorized',
-        message: 'Token has been revoked',
+        error: "Unauthorized",
+        message: "Token has been revoked",
       });
     }
   });
 
   app.register(async function healthRoutes(routes) {
-    routes.get('/health', {
-      schema: {
-        tags: ['Health'],
-        summary: 'Check API and database readiness',
-        response: {
-          200: z.object({ status: z.literal('ok') }),
-          503: z.object({ status: z.literal('unavailable') }),
+    routes.get(
+      "/health",
+      {
+        schema: {
+          tags: ["Health"],
+          summary: "Check API and database readiness",
+          response: {
+            200: z.object({ status: z.literal("ok") }),
+            503: z.object({ status: z.literal("unavailable") }),
+          },
         },
       },
-    }, async (request, reply) => {
-      try {
-        await db.query('SELECT 1');
-        return { status: 'ok' };
-      } catch (error) {
-        request.log.error({ err: error }, 'Database health check failed');
-        return reply.code(503).send({ status: 'unavailable' });
-      }
-    });
+      async (request, reply) => {
+        try {
+          await db.query("SELECT 1");
+          return { status: "ok" };
+        } catch (error) {
+          request.log.error({ err: error }, "Database health check failed");
+          return reply.code(503).send({ status: "unavailable" });
+        }
+      },
+    );
   });
 
-  app.register(authRoutes, { prefix: '/api/auth', db, rateLimit: rateLimitConfig });
-  app.register(knowledgeRoutes, { prefix: '/api/knowledge', db, knowledgeClients });
-  app.register(livekitRoutes, { prefix: '/api/livekit' });
+  app.register(authRoutes, {
+    prefix: "/api/auth",
+    db,
+    rateLimit: rateLimitConfig,
+  });
+  app.register(knowledgeRoutes, {
+    prefix: "/api/knowledge",
+    db,
+    knowledgeClients,
+  });
+  const demoLink = createDemoLinkCipher(demoLinkSecret);
+
+  // LiveKit is created on first use, so the rest of the API runs without LiveKit settings.
+  let livekitClient = livekitOverride ?? null;
+  const getLiveKit = () =>
+    (livekitClient ??= createLiveKitClient(readLiveKitConfig()));
+  const live = createLiveService({
+    repo: createLiveRepo(db),
+    getLiveKit,
+    sessionLink: createDemoLinkCipher(demoLinkSecret, "metamate-live-session"),
+    maxLiveDemos,
+    logger: app.log,
+  });
+
+  app.register(productsRoutes, {
+    prefix: "/api/products",
+    db,
+    knowledgeClients,
+    demoLink,
+  });
+  app.register(bookingsRoutes, { prefix: "/api/bookings", db });
+  app.register(demoRoutes, {
+    prefix: "/api/demo",
+    db,
+    demoLink,
+    knowledgeClients,
+    live,
+    rateLimit: rateLimitConfig,
+  });
+  app.register(liveSessionsRoutes, {
+    prefix: "/api/live-sessions",
+    live,
+    findUser: (id) => authRepo.findUserById(id),
+  });
+  app.register(livekitWebhookRoutes, {
+    prefix: "/api/livekit",
+    live,
+    getLiveKit,
+  });
   return app;
 }

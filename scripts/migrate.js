@@ -10,6 +10,10 @@ const migrations = [
   '../migrations/006_create_revoked_tokens.sql',
   '../migrations/007_create_refresh_tokens.sql',
   '../migrations/008_create_knowledge_tables.sql',
+  '../migrations/009_create_products.sql',
+  '../migrations/010_create_knowledge_pages.sql',
+  '../migrations/011_create_demo_bookings.sql',
+  '../migrations/012_create_live_sessions.sql',
 ];
 const db = createDbPool();
 

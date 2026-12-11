@@ -3,7 +3,7 @@ import { chunkMarkdown } from './chunker.js';
 function formatSource(source) {
   return {
     id: source.id,
-    departmentId: source.department_id,
+    departmentId: source.department_id ?? null,
     createdBy: source.created_by ?? null,
     rootUrl: source.root_url,
     status: source.status,
@@ -23,8 +23,8 @@ function formatSource(source) {
 export function createKnowledgeService({ repo, getClients }) {
   return {
     async crawlAndEmbed({ url, departmentId, createdBy, maxPages = 50, maxDepth = 2, allowPatterns }) {
-      const exists = await repo.departmentExists(departmentId);
-      if (!exists) {
+      // Department is optional (e.g. product crawls); validate it only when given.
+      if (departmentId != null && !(await repo.departmentExists(departmentId))) {
         throw Object.assign(new Error(`Department ${departmentId} does not exist or is inactive`), {
           statusCode: 404,
         });
@@ -64,11 +64,14 @@ export function createKnowledgeService({ repo, getClients }) {
           departmentId,
           pagesCrawled: pages.length,
           chunks: chunksWithVectors,
+          pages,
         });
 
         return formatSource(completed);
       } catch (error) {
         await repo.markSourceFailed(source.id, error.message || 'Crawl failed');
+        // Let callers (e.g. products) link the failed source so it can be retried.
+        if (error && typeof error === 'object') error.sourceId = source.id;
         throw error;
       }
     },
@@ -84,6 +87,37 @@ export function createKnowledgeService({ repo, getClients }) {
         throw Object.assign(new Error('Knowledge source not found'), { statusCode: 404 });
       }
       return formatSource(source);
+    },
+
+    async getSourcePages(id) {
+      const source = await this.getSource(id);
+
+      // Each page's full content, saved by crawls run after the knowledge_pages table was added.
+      const stored = await repo.listSourcePages(id);
+      if (stored.length) {
+        return {
+          source,
+          pages: stored.map((page) => ({ url: page.url, title: page.title ?? null, content: page.content })),
+        };
+      }
+
+      // Older crawls only have chunks: join them per page (headings may repeat until re-crawled).
+      const chunks = await repo.listSourceChunks(id);
+      const pages = new Map();
+      for (const chunk of chunks) {
+        let page = pages.get(chunk.pageUrl);
+        if (!page) {
+          page = { url: chunk.pageUrl, title: chunk.pageTitle ?? null, parts: [] };
+          pages.set(chunk.pageUrl, page);
+        }
+        page.title ??= chunk.pageTitle ?? null;
+        page.parts.push(chunk.content);
+      }
+
+      return {
+        source,
+        pages: [...pages.values()].map(({ parts, ...page }) => ({ ...page, content: parts.join('\n\n') })),
+      };
     },
 
     async deleteSource(id) {
@@ -104,7 +138,7 @@ export function createKnowledgeService({ repo, getClients }) {
       });
     },
 
-    async ask({ question, departmentId, sourceId, topK = 5 }) {
+    async ask({ question, departmentId, sourceId, topK = 5, systemPrompt }) {
       const { embeddings, groq } = getClients();
       const queryEmbedding = await embeddings.embedQuery(question);
       const chunks = await repo.searchSimilarChunks({
@@ -114,7 +148,11 @@ export function createKnowledgeService({ repo, getClients }) {
         limit: topK,
       });
 
-      const { answer, model } = await groq.generateRagAnswer({ question, chunks });
+      const { answer, model } = await groq.generateRagAnswer({
+        question,
+        chunks,
+        ...(systemPrompt ? { systemPrompt } : {}),
+      });
       const citations = Array.from(new Set(chunks.map((chunk) => chunk.pageUrl)));
 
       return {

@@ -1,19 +1,54 @@
-import './env.js';
-import { z } from 'zod';
+import "./env.js";
+import { z } from "zod";
 
 const livekitEnv = z.object({
-  LIVEKIT_URL: z.string().min(1),
+  LIVEKIT_URL: z
+    .string()
+    .regex(/^wss?:\/\//, "LIVEKIT_URL must start with ws:// or wss://"),
   LIVEKIT_API_KEY: z.string().min(1),
   LIVEKIT_API_SECRET: z.string().min(1),
+  MAX_LIVE_DEMOS: z.coerce.number().int().positive().default(3),
+  LIVE_AGENT_NAME: z.string().min(1).default("metamate-demo"),
 });
 
-export const VOICE_AGENT_NAME = 'voice-assistant';
-
-export function readLivekitConfig() {
+/**
+ * LiveKit Cloud settings. `httpUrl` is used by the server API clients.
+ */
+export function readLiveKitConfig() {
   const config = livekitEnv.parse(process.env);
   return {
-    url: config.LIVEKIT_URL,
+    wsUrl: config.LIVEKIT_URL,
+    httpUrl: config.LIVEKIT_URL.replace(/^ws/, "http"),
     apiKey: config.LIVEKIT_API_KEY,
     apiSecret: config.LIVEKIT_API_SECRET,
+    maxLiveDemos: config.MAX_LIVE_DEMOS,
+    agentName: config.LIVE_AGENT_NAME,
+  };
+}
+
+const agentEnv = z.object({
+  LIVE_AGENT_NAME: z.string().min(1).default("metamate-demo"),
+  AGENT_STT: z.string().min(1).default("deepgram/nova-3"),
+  AGENT_LLM: z.string().min(1).default("openai/gpt-4.1-mini"),
+  AGENT_TTS: z.string().min(1).default("cartesia/sonic-3"),
+  AGENT_MAX_CALL_MINUTES: z.coerce.number().int().min(5).max(120).default(30),
+  AGENT_SCREEN_SHARE: z.enum(["true", "false"]).default("true"),
+  EMBEDDING_MODEL: z.string().min(1).default("Xenova/bge-small-en-v1.5"),
+});
+
+/**
+ * Settings for the voice agent worker. Models are LiveKit Inference strings,
+ * billed through the LiveKit Cloud project (no separate provider keys).
+ */
+export function readAgentConfig() {
+  const config = agentEnv.parse(process.env);
+  return {
+    agentName: config.LIVE_AGENT_NAME,
+    stt: config.AGENT_STT,
+    llm: config.AGENT_LLM,
+    tts: config.AGENT_TTS,
+    maxCallMinutes: config.AGENT_MAX_CALL_MINUTES,
+    screenShare: config.AGENT_SCREEN_SHARE === "true",
+    embeddingModel: config.EMBEDDING_MODEL,
   };
 }

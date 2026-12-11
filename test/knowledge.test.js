@@ -117,8 +117,9 @@ test('createKnowledgeService orchestrates crawl, embed, and ask', async () => {
         updated_at: now,
       };
     },
-    async replaceSourceChunks({ sourceId, pagesCrawled, chunks }) {
+    async replaceSourceChunks({ sourceId, pagesCrawled, chunks, pages }) {
       saved.chunks = chunks;
+      saved.pages = pages;
       return {
         id: sourceId,
         department_id: 1,
@@ -185,6 +186,7 @@ test('createKnowledgeService orchestrates crawl, embed, and ask', async () => {
   assert.equal(source.status, 'completed');
   assert.equal(source.chunksCount, 1);
   assert.equal(saved.chunks[0].embedding.length, 384);
+  assert.equal(saved.pages[0].content, '# Pricing\n\nStarter plan is $29/mo.');
 
   const askResult = await service.ask({ question: 'How much?', departmentId: 1 });
   assert.equal(askResult.citations[0], 'https://example.com/pricing');

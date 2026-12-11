@@ -1,0 +1,13 @@
+# Voice agent worker: needs Chromium and its system libraries for the website screen share.
+# The Playwright image tag must match the installed playwright version (package.json).
+FROM mcr.microsoft.com/playwright:v1.66.0-noble
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+COPY . .
+
+ENV NODE_ENV=production
+CMD ["npm", "run", "agent:start"]
