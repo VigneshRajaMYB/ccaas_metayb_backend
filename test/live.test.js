@@ -6,11 +6,16 @@ import { createLiveService } from '../src/modules/live/live.service.js';
 const SECRET = 'test-demo-link-secret-at-least-32-chars';
 const PRODUCT = { id: 'p1', name: 'Acme', source_status: 'completed' };
 
-function setup({ live = 0, failRoom = false } = {}) {
+function setup({ live = 0, failRoom = false, abandoned = [], liveRooms = [], previous = [] } = {}) {
   const rows = new Map();
   const calls = [];
+  const old = new Date(Date.now() - 10 * 60 * 1000);
+  for (const id of abandoned) rows.set(id, { id, room_name: `demo-${id}`, status: 'active', started_at: old });
+  for (const prev of previous) rows.set(prev.id, { room_name: `demo-${prev.id}`, status: 'active', started_at: new Date(), ...prev });
+  const open = () => [...rows.values()].filter((r) => r.status !== 'ended');
   const repo = {
-    async countLive() { return live; },
+    async countLive() { return live + open().length; },
+    async listOpen() { return open().map(({ id, room_name, started_at, visitor_email }) => ({ id, room_name, started_at, visitor_email: visitor_email ?? null })); },
     async create({ productId, visitorName }) {
       const id = '3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e';
       rows.set(id, { id, product_id: productId, product_name: 'Acme', room_name: `demo-${id}`, visitor_name: visitorName, status: 'active', started_at: new Date() });
@@ -31,6 +36,7 @@ function setup({ live = 0, failRoom = false } = {}) {
       return true;
     },
     async listDepartments() { return [{ id: 1, name: 'SALES' }, { id: 2, name: 'FINANCE' }]; },
+    async touchHuman(id, userId) { const row = rows.get(id); return row?.status === 'human_joined' && row.human_agent_id === userId; },
     async touchAgent(userId) { calls.push(['touch', userId]); },
     async listIncomingForAgent(userId) {
       return userId === 'ghost' ? null : { agentStatus: 'ready', inCall: false, sessions: [...rows.values()].filter((r) => r.status === 'human_requested') };
@@ -46,6 +52,9 @@ function setup({ live = 0, failRoom = false } = {}) {
     async createToken(opts) { calls.push(['token', opts]); return `jwt-${opts.identity}`; },
     async sendData(room, payload) { calls.push(['data', room, payload]); },
     async deleteRoom(room) { calls.push(['deleteRoom', room]); },
+    async listRooms(names) {
+      return names.filter((n) => liveRooms.includes(n)).map((name) => ({ name, numParticipants: 2 }));
+    },
   };
   const sessionLink = createDemoLinkCipher(SECRET, 'metamate-live-session');
   const service = createLiveService({ repo, getLiveKit: () => livekit, sessionLink, maxLiveDemos: 2 });
@@ -67,6 +76,48 @@ test('session tokens are not valid product links (separate keys)', async () => {
   const { service } = setup();
   const join = await service.startSession({ product: PRODUCT, visitorName: 'Priya' });
   assert.equal(createDemoLinkCipher(SECRET).decryptId(join.sessionToken), null);
+});
+
+test('startSession returns the call time limit', async () => {
+  const before = Date.now();
+  const join = await setup().service.startSession({ product: PRODUCT, visitorName: 'Priya' });
+  assert.equal(join.maxCallMinutes, 12);
+  const endsIn = Date.parse(join.endsAt) - before;
+  assert.ok(endsIn >= 12 * 60_000 && endsIn < 12 * 60_000 + 5_000);
+});
+
+test("starting a new call ends the same visitor's previous call (same browser or same email)", async () => {
+  const { service, rows, calls, sessionLink } = setup({
+    previous: [
+      { id: 'a1b2c3d4-0000-4000-8000-000000000001' },
+      { id: 'a1b2c3d4-0000-4000-8000-000000000002', visitor_email: 'priya@acme.com' },
+      { id: 'a1b2c3d4-0000-4000-8000-000000000003', visitor_email: 'someone@else.com' },
+    ],
+  });
+  await service.startSession({
+    product: PRODUCT,
+    visitorName: 'Priya',
+    visitorEmail: 'Priya@Acme.com',
+    previousSessionToken: sessionLink.encryptId('a1b2c3d4-0000-4000-8000-000000000001'),
+  });
+  assert.equal(rows.get('a1b2c3d4-0000-4000-8000-000000000001').status, 'ended');
+  assert.equal(rows.get('a1b2c3d4-0000-4000-8000-000000000002').status, 'ended');
+  assert.equal(rows.get('a1b2c3d4-0000-4000-8000-000000000003').status, 'active');
+  assert.ok(calls.some((c) => c[0] === 'deleteRoom' && c[1] === 'demo-a1b2c3d4-0000-4000-8000-000000000001'));
+  assert.ok(calls.some((c) => c[0] === 'data' && c[2].type === 'call_ended'));
+});
+
+test('startSession frees slots held by calls whose LiveKit room is gone', async () => {
+  const { service, rows } = setup({ abandoned: ['old-a', 'old-b'] });
+  const join = await service.startSession({ product: PRODUCT, visitorName: 'Priya' });
+  assert.match(join.participantToken, /^jwt-visitor-/);
+  assert.equal(rows.get('old-a').status, 'ended');
+  assert.equal(rows.get('old-b').status, 'ended');
+
+  // Calls whose rooms still have people in them keep their slots.
+  const busy = setup({ abandoned: ['old-a', 'old-b'], liveRooms: ['demo-old-a', 'demo-old-b'] });
+  await assert.rejects(busy.service.startSession({ product: PRODUCT, visitorName: 'A' }), (e) => e.statusCode === 503);
+  assert.equal(busy.rows.get('old-a').status, 'active');
 });
 
 test('startSession refuses when busy or not ready, and cleans up on LiveKit failure', async () => {
@@ -176,4 +227,40 @@ test('incoming calls record the heartbeat and are formatted for the workspace', 
   assert.equal(incoming.sessions[0].visitorName, 'Priya');
   assert.equal(incoming.sessions[0].departmentId, 1);
   await assert.rejects(service.listIncoming('ghost'), (e) => e.statusCode === 401);
+});
+
+test('the meeting link rejoins the same call with a fresh token, until it ends', async () => {
+  const { service, rows, sessionLink } = setup();
+  const join = await service.startSession({ product: PRODUCT, visitorName: 'Priya' });
+
+  const again = await service.joinAsVisitor(join.sessionToken);
+  assert.match(again.participantToken, /^jwt-visitor-3f2b8c1e/);
+  assert.equal(again.visitorName, 'Priya');
+  assert.equal(again.status, 'active');
+  assert.ok(again.endsAt);
+
+  // After a handover there is no countdown.
+  rows.get('3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e').status = 'human_joined';
+  assert.equal((await service.joinAsVisitor(join.sessionToken)).endsAt, null);
+
+  rows.get('3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e').status = 'ended';
+  await assert.rejects(service.joinAsVisitor(join.sessionToken), (e) => e.statusCode === 410);
+  await assert.rejects(service.joinAsVisitor('nonsense'), (e) => e.statusCode === 404);
+  await assert.rejects(service.joinAsVisitor(sessionLink.encryptId('a1b2c3d4-0000-4000-8000-00000000ffff')), (e) => e.statusCode === 404);
+});
+
+test('an AI call past its time limit cannot be rejoined', async () => {
+  const { service, rows } = setup();
+  const join = await service.startSession({ product: PRODUCT, visitorName: 'Priya' });
+  rows.get('3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e').started_at = new Date(Date.now() - 14 * 60_000);
+  await assert.rejects(service.joinAsVisitor(join.sessionToken), (e) => e.statusCode === 410);
+});
+
+test('only the specialist in the call can send its heartbeat', async () => {
+  const { service, rows } = setup();
+  await service.startSession({ product: PRODUCT, visitorName: 'Priya' });
+  const id = '3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e';
+  Object.assign(rows.get(id), { status: 'human_joined', human_agent_id: 'u1' });
+  await service.heartbeat(id, 'u1');
+  await assert.rejects(service.heartbeat(id, 'u2'), (e) => e.statusCode === 409);
 });

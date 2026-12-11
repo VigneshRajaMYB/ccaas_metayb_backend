@@ -39,7 +39,7 @@ const agentEnv = z.object({
     .string()
     .min(1)
     .default("cartesia/sonic-3:db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"),
-  AGENT_MAX_CALL_MINUTES: z.coerce.number().int().min(5).max(120).default(30),
+  AGENT_MAX_CALL_MINUTES: z.coerce.number().int().min(5).max(120).default(12),
   AGENT_SCREEN_SHARE: z.enum(["true", "false"]).default("true"),
   EMBEDDING_MODEL: z.string().min(1).default("Xenova/bge-small-en-v1.5"),
 });

@@ -94,21 +94,14 @@ export default defineAgent({
     let ended = false;
     let share = null;
     let session = null;
+    // Set when a specialist takes over: MetaMate leaves, but the call goes on without it.
+    let handedOver = false;
     ctx.addShutdownCallback(async () => {
       ended = true;
       await share?.stop().catch(() => {});
+      if (handedOver) return;
       await liveRepo.markEnded(sessionId).catch((error) => logger.error({ err: error }, 'markEnded failed'));
     });
-
-    // Hard cap so an abandoned call can't run (and bill) forever.
-    const maxTimer = setTimeout(async () => {
-      try {
-        await session?.say('We are at the end of our time for this demo. Thank you so much for joining, goodbye!').waitForPlayout();
-      } finally {
-        ctx.shutdown('max call duration reached');
-      }
-    }, config.maxCallMinutes * 60_000);
-    ctx.addShutdownCallback(async () => clearTimeout(maxTimer));
 
     // --- website browser: warmed up hidden in the background while the conversation
     // starts; it is only shared on screen when a tool needs to show something.
@@ -377,7 +370,7 @@ export default defineAgent({
         participantIdentity: visitorIdentity,
         closeOnDisconnect: false,
         textEnabled: true,
-        // Typed chat from the visitor. While a specialist leads, they read it instead.
+        // Typed chat from the visitor (ignored once a specialist has taken over).
         textInputCallback: (sess, event) => {
           if (paused) return;
           sess.interrupt();
@@ -397,37 +390,47 @@ export default defineAgent({
     room.on('participantDisconnected', (participant) => {
       if (participant.identity === visitorIdentity) {
         leaveTimer = setTimeout(() => ctx.shutdown('visitor left'), VISITOR_RECONNECT_GRACE_MS);
-      } else if (isHuman(participant)) {
-        // Frees the specialist for other calls; the call is the AI's again.
-        liveRepo
-          .markHumanLeft(sessionId, participant.identity.slice('human-'.length))
-          .catch((error) => logger.warn({ err: error }, 'markHumanLeft failed'));
-        humanRequested = false;
-        if (paused) {
-          resume('Your colleague has left the call. Tell the visitor you are back and ask what else they would like to see.');
-        }
       }
     });
 
-    const pause = async (name) => {
+    // What was said so far, for the specialist who takes over (sent only to them).
+    const recentConversation = () =>
+      session.history.items
+        .filter((item) => item.type === 'message' && (item.role === 'user' || item.role === 'assistant'))
+        .map((item) => ({ from: item.role === 'user' ? 'visitor' : 'metamate', text: item.textContent?.trim() ?? '' }))
+        .filter((line) => line.text)
+        .slice(-12);
+
+    // A specialist joined: say goodbye, brief them, stop sharing and leave the call to the humans.
+    const handOver = async (human) => {
       if (paused || ended) return;
       paused = true;
+      humanRequested = true;
+      const name = human.name?.split(' ')[0] || 'My colleague';
+      const briefing = recentConversation(); // before the goodbye, so it isn't included
       session.interrupt();
+      session.input.setAudioEnabled(false);
       try {
-        await session.say(`${name} from our team has joined us. I'll let ${name} take it from here.`).waitForPlayout();
+        const goodbye = session.say(
+          `${name} from our team is here now, so I'll hand you over. It was lovely talking with you!`,
+          { allowInterruptions: false },
+        );
+        await Promise.race([goodbye.waitForPlayout(), new Promise((r) => setTimeout(r, 8000))]);
       } catch {
         // interrupted or closed
       }
-      session.input.setAudioEnabled(false);
-      publish({ type: 'ai_paused' });
-    };
-
-    const resume = (instructions) => {
-      if (!paused || ended) return;
-      paused = false;
-      session.input.setAudioEnabled(true);
-      publish({ type: 'ai_resumed' });
-      session.generateReply({ instructions });
+      await room.localParticipant
+        ?.publishData(encoder.encode(JSON.stringify({ type: 'handover_context', lines: briefing })), {
+          reliable: true,
+          topic: DATA_TOPIC,
+          destination_identities: [human.identity],
+        })
+        .catch(() => {});
+      await share?.stop().catch(() => {});
+      share = null;
+      handedOver = true;
+      await publish({ type: 'ai_left' });
+      ctx.shutdown('handed over to a specialist');
     };
 
     room.on('participantConnected', (participant) => {
@@ -435,10 +438,7 @@ export default defineAgent({
         clearTimeout(leaveTimer);
         leaveTimer = null;
       }
-      if (isHuman(participant)) {
-        humanRequested = true;
-        pause(participant.name?.split(' ')[0] || 'My colleague');
-      }
+      if (isHuman(participant)) handOver(participant);
     });
 
     room.on('dataReceived', (payload, participant, _kind, topic) => {
@@ -449,9 +449,7 @@ export default defineAgent({
       } catch {
         return;
       }
-      if (message?.type === 'ai_resume' && isHuman(participant)) {
-        resume('Your colleague handed the call back to you. Briefly pick up where they left off and ask how you can help further.');
-      } else if (message?.type === 'human_requested' && !participant && !paused) {
+      if (message?.type === 'human_requested' && !participant && !paused) {
         // Sent by the API when the visitor pressed "Talk to a human".
         humanRequested = true;
         session.generateReply({
@@ -461,10 +459,11 @@ export default defineAgent({
       }
     });
 
-    // A human may already be in the room (e.g. the agent restarted).
+    // A specialist is already in the room (e.g. the agent restarted): the call is theirs.
     const humanAlready = [...room.remoteParticipants.values()].find(isHuman);
     if (humanAlready) {
-      await pause(humanAlready.name?.split(' ')[0] || 'My colleague');
+      handedOver = true;
+      ctx.shutdown('a specialist already leads this call');
     } else {
       session.generateReply({
         instructions: `Greet ${call.visitor_name} warmly by first name and introduce yourself as MetaMate, the guide for ${product.name}. Then ask one open question about what brought them here today or what they are hoping to solve. Do not start a tour and do not mention screen sharing yet. Two short sentences.`,
