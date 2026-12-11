@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { createOrm, knowledgeSources, products } from '../../db/index.js';
 
 const productColumns = {
@@ -7,6 +7,10 @@ const productColumns = {
   name: products.name,
   description: products.description,
   website_url: products.website_url,
+  demo_auth_required: products.demo_auth_required,
+  demo_login_url: products.demo_login_url,
+  demo_auth_email: products.demo_auth_email,
+  demo_auth_password_encrypted: products.demo_auth_password_encrypted,
   created_by: products.created_by,
   created_at: products.created_at,
   updated_at: products.updated_at,
@@ -40,16 +44,28 @@ export function createProductsRepo(db) {
       return row ?? null;
     },
 
-    async nameExists(name) {
+    async nameExists(name, excludeId) {
+      const condition = excludeId
+        ? and(sql`lower(${products.name}) = lower(${name})`, ne(products.id, excludeId))
+        : sql`lower(${products.name}) = lower(${name})`;
       const [row] = await orm
         .select({ id: products.id })
         .from(products)
-        .where(sql`lower(${products.name}) = lower(${name})`)
+        .where(condition)
         .limit(1);
       return Boolean(row);
     },
 
-    async createProduct({ name, description, websiteUrl, createdBy }) {
+    async createProduct({
+      name,
+      description,
+      websiteUrl,
+      createdBy,
+      demoAuthRequired = false,
+      demoLoginUrl = null,
+      demoAuthEmail = null,
+      demoAuthPasswordEncrypted = null,
+    }) {
       const now = new Date();
       const [row] = await orm
         .insert(products)
@@ -58,12 +74,36 @@ export function createProductsRepo(db) {
           name,
           description: description || null,
           website_url: websiteUrl,
+          demo_auth_required: demoAuthRequired,
+          demo_login_url: demoLoginUrl,
+          demo_auth_email: demoAuthEmail,
+          demo_auth_password_encrypted: demoAuthPasswordEncrypted,
           created_by: createdBy ?? null,
           created_at: now,
           updated_at: now,
         })
         .returning({ id: products.id });
       return row;
+    },
+
+    async updateProduct(id, fields) {
+      const updates = { updated_at: new Date() };
+      if (fields.name !== undefined) updates.name = fields.name;
+      if (fields.description !== undefined) updates.description = fields.description || null;
+      if (fields.websiteUrl !== undefined) updates.website_url = fields.websiteUrl;
+      if (fields.demoAuthRequired !== undefined) updates.demo_auth_required = fields.demoAuthRequired;
+      if (fields.demoLoginUrl !== undefined) updates.demo_login_url = fields.demoLoginUrl;
+      if (fields.demoAuthEmail !== undefined) updates.demo_auth_email = fields.demoAuthEmail;
+      if (fields.demoAuthPasswordEncrypted !== undefined) {
+        updates.demo_auth_password_encrypted = fields.demoAuthPasswordEncrypted;
+      }
+
+      const updated = await orm
+        .update(products)
+        .set(updates)
+        .where(eq(products.id, id))
+        .returning({ id: products.id });
+      return updated.length > 0;
     },
 
     async setKnowledgeSource(productId, sourceId) {

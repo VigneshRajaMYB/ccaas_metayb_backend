@@ -4,10 +4,15 @@ import { createKnowledgeRepo } from '../knowledge/knowledge.repo.js';
 import { createLazyClients } from '../knowledge/knowledge.routes.js';
 import { createKnowledgeService } from '../knowledge/knowledge.service.js';
 import { createProductsRepo } from './products.repo.js';
-import { createProductSchema, productParamsSchema, productSchema } from './products.schema.js';
+import {
+  createProductSchema,
+  productParamsSchema,
+  productSchema,
+  updateProductSchema,
+} from './products.schema.js';
 import { createProductsService } from './products.service.js';
 
-export async function productsRoutes(app, { db, knowledgeClients, demoLink }) {
+export async function productsRoutes(app, { db, knowledgeClients, demoLink, demoAuthCipher }) {
   const products = createProductsService({
     repo: createProductsRepo(db),
     knowledge: createKnowledgeService({
@@ -15,6 +20,7 @@ export async function productsRoutes(app, { db, knowledgeClients, demoLink }) {
       getClients: createLazyClients(knowledgeClients),
     }),
     demoLink,
+    demoAuthCipher,
     logger: app.log,
   });
 
@@ -56,6 +62,24 @@ export async function productsRoutes(app, { db, knowledgeClients, demoLink }) {
     const product = await products.create({ ...request.body, createdBy: request.user.sub });
     return reply.code(201).send(product);
   });
+
+  app.patch('/:id', {
+    ...secured,
+    schema: {
+      tags: ['Products'],
+      summary: 'Update a product and its demo authentication credentials',
+      security: [{ bearerAuth: [] }],
+      params: productParamsSchema,
+      body: updateProductSchema,
+      response: {
+        200: productSchema,
+        400: errorSchema,
+        401: errorSchema,
+        404: errorSchema,
+        409: errorSchema,
+      },
+    },
+  }, async (request) => products.update(request.params.id, request.body));
 
   app.post('/:id/crawl', {
     ...secured,

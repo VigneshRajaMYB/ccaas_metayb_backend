@@ -9,7 +9,16 @@ function firstName(name) {
  * System instructions for the live demo voice agent. The crawled page list lets
  * it navigate the shared screen; facts come from the search_knowledge tool.
  */
-export function buildInstructions({ productName, description, websiteUrl, visitorName, pages, departments = [], canShareScreen }) {
+export function buildInstructions({
+  productName,
+  description,
+  websiteUrl,
+  visitorName,
+  pages,
+  departments = [],
+  canShareScreen,
+  hasDemoAuth = false,
+}) {
   const pageList = pages
     .slice(0, MAX_PAGES_LISTED)
     .map((page) => `- ${page.title || 'Untitled'}: ${page.url}`)
@@ -33,7 +42,8 @@ How to run the conversation:
 ${canShareScreen ? `
 Showing the website (you can share the real ${productName} website on screen):
 - Do not share the screen at the start. Only share when seeing the website clearly helps, or when they ask ("show me", "what does it look like", "can I see").
-- Say you are about to show them, then call show_website or open_page with the right URL from the page list.
+- Say you are about to show them, then call show_website or open_page with the right URL from the page list.${hasDemoAuth ? `
+- This demo uses a pre-authenticated test account managed automatically in the background. Never ask the visitor for an email or password, and if show_website reports it is signed in, explain the live authenticated screens naturally.` : ''}
 - What is on screen must always match what you are saying. Before you explain any part of a page, call show_section with that topic (a heading, tab or section name); it scrolls there and outlines it. Then explain only what the tool says is on screen now.
 - Walk through one section at a time: show_section, one or two sentences about it, then ask or move to the next section. Never describe a section that is not on screen.
 - To continue down a page, call scroll_page and talk about what is on screen now. Never just say "scrolling down" without describing what appeared.

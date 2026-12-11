@@ -20,7 +20,7 @@ import { agentsRoutes } from "./modules/agents/agents.routes.js";
 import { knowledgeRoutes } from "./modules/knowledge/knowledge.routes.js";
 import { bookingsRoutes } from "./modules/bookings/bookings.routes.js";
 import { demoRoutes } from "./modules/demo/demo.routes.js";
-import { createDemoLinkCipher } from "./modules/demo/demo-link.js";
+import { createDemoLinkCipher, createTextCipher } from "./modules/demo/demo-link.js";
 import { readLiveKitConfig } from "./config/livekit.js";
 import { createLiveKitClient } from "./modules/live/livekit.client.js";
 import { createLiveRepo } from "./modules/live/live.repo.js";
@@ -179,6 +179,7 @@ export function buildApp({
   });
   app.register(analyticsRoutes, { prefix: "/api/analytics", analytics });
   const demoLink = createDemoLinkCipher(demoLinkSecret);
+  const demoAuthCipher = createTextCipher(demoLinkSecret, "metamate-demo-auth");
 
   // LiveKit is created on first use, so the rest of the API runs without LiveKit settings.
   let livekitClient = livekitOverride ?? null;
@@ -201,6 +202,7 @@ export function buildApp({
     db,
     knowledgeClients,
     demoLink,
+    demoAuthCipher,
   });
   app.register(bookingsRoutes, { prefix: "/api/bookings", db });
   app.register(demoRoutes, {

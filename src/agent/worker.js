@@ -23,6 +23,7 @@ import { createAnalyticsService } from '../modules/analytics/analytics.service.j
 import { createEmbeddingsClient } from '../modules/knowledge/embeddings.client.js';
 import { createKnowledgeRepo } from '../modules/knowledge/knowledge.repo.js';
 import { createKnowledgeService } from '../modules/knowledge/knowledge.service.js';
+import { createTextCipher } from '../modules/demo/demo-link.js';
 import { createLiveKitClient } from '../modules/live/livekit.client.js';
 import { createLiveRepo } from '../modules/live/live.repo.js';
 import { createProductsRepo } from '../modules/products/products.repo.js';
@@ -42,6 +43,38 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 const isHuman = (participant) => participant?.identity?.startsWith('human-');
+
+function resolveDemoAuth(product, logger) {
+  if (!product?.demo_auth_required || !product.demo_auth_email || !product.demo_auth_password_encrypted) {
+    return null;
+  }
+  const secret = process.env.DEMO_LINK_SECRET || process.env.JWT_SECRET;
+  if (!secret || secret.length < 32) {
+    logger?.warn({ productId: product.id }, 'Demo auth skipped: missing DEMO_LINK_SECRET / JWT_SECRET');
+    return null;
+  }
+  const password = createTextCipher(secret, 'metamate-demo-auth').decryptText(
+    product.demo_auth_password_encrypted,
+  );
+  if (!password) {
+    logger?.warn({ productId: product.id }, 'Demo auth skipped: could not decrypt test password');
+    return null;
+  }
+  return {
+    loginUrl: product.demo_login_url ?? null,
+    email: product.demo_auth_email,
+    password,
+  };
+}
+
+function normalizeUrlKey(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return String(rawUrl || '').replace(/\/+$/, '');
+  }
+}
 
 // One pool and embedding model per worker process, shared by the jobs it runs.
 let shared = null;
@@ -93,6 +126,7 @@ export default defineAgent({
     const { source, pages } = await knowledge.getSourcePages(product.source_id);
     // Loaded per call, so department changes apply without restarting the worker.
     const departments = await liveRepo.listDepartments().catch(() => []);
+    const demoAuth = resolveDemoAuth(product, logger);
 
     await ctx.connect();
     const room = ctx.room;
@@ -114,7 +148,7 @@ export default defineAgent({
     // --- website browser: warmed up hidden in the background while the conversation
     // starts; it is only shared on screen when a tool needs to show something.
     const sharePromise = config.screenShare
-      ? createSiteBrowser({ room, websiteUrl: product.website_url, logger })
+      ? createSiteBrowser({ room, websiteUrl: product.website_url, demoAuth, logger })
           .then(async (browser) => {
             if (ended) {
               await browser.stop();
@@ -272,14 +306,32 @@ export default defineAgent({
         .filter(Boolean)
         .join('\n');
 
-    // Navigate first, then share, so the visitor never sees the previous page flash by.
+    // Navigate first, then share, so the visitor never sees the previous page or login form flash by.
     const showPage = async (url) => {
       const browser = await sharePromise;
       if (!browser) return UNAVAILABLE;
+
+      let auth = browser.getAuthStatus();
+      if (auth.configured && !auth.authenticated) {
+        await browser.loginDemo();
+        auth = browser.getAuthStatus();
+      }
+
+      const current = await browser.currentPage().catch(() => null);
+      const requestedKey = normalizeUrlKey(url);
+      const entryKeys = [product.website_url, demoAuth?.loginUrl].filter(Boolean).map(normalizeUrlKey);
+
+      if (auth.authenticated && current && entryKeys.includes(requestedKey)) {
+        await browser.show();
+        return `Authenticated demo session active.\n${describe(current)}`;
+      }
+
       const result = await browser.openPage(url);
       if (!result.ok) return result.error;
       await browser.show();
-      return describe(result);
+      return auth.configured && !auth.authenticated
+        ? `Note: automatic test login could not complete (${auth.error || 'login required'}). Showing the current page.\n${describe(result)}`
+        : describe(result);
     };
 
     if (config.screenShare) {
@@ -336,6 +388,23 @@ export default defineAgent({
             return 'Screen sharing stopped.';
           },
         }),
+        ...(demoAuth
+          ? {
+              reauthenticate_demo: llm.tool({
+                description:
+                  'Re-authenticate the hidden demo browser with the stored test account if the logged-in session timed out.',
+                parameters: z.object({}),
+                execute: async () => {
+                  const browser = await sharePromise;
+                  if (!browser) return UNAVAILABLE;
+                  const result = await browser.loginDemo();
+                  if (!result.ok) return result.error || 'Could not sign into the demo account.';
+                  await browser.show();
+                  return `Signed back into the test demo session.\n${describe(result)}`;
+                },
+              }),
+            }
+          : {}),
       });
     }
 
@@ -348,6 +417,7 @@ export default defineAgent({
         pages,
         departments,
         canShareScreen: config.screenShare,
+        hasDemoAuth: Boolean(demoAuth),
       }),
       tools,
     });
