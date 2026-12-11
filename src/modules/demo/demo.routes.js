@@ -48,7 +48,7 @@ function invalidLinkError() {
  * The token is an encrypted product id; only public product fields are returned,
  * and answers only come from that product's own crawled website.
  */
-export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, analytics, rateLimit }) {
+export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, analytics, bookingMailer, rateLimit }) {
   const products = createProductsRepo(db);
   const bookings = createBookingsRepo(db);
   const knowledge = createKnowledgeService({
@@ -96,6 +96,19 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, an
   }, async (request, reply) => {
     const product = await resolveProduct(request.params.token);
     const id = await bookings.create({ productId: product.id, ...request.body });
+    if (bookingMailer) {
+      try {
+        await bookingMailer.sendBookingConfirmation({
+          id,
+          productId: product.id,
+          productName: product.name,
+          ...request.body,
+        });
+        await bookings.markConfirmationSent(id);
+      } catch (error) {
+        request.log.error({ err: error, bookingId: id }, 'Failed to send booking confirmation email');
+      }
+    }
     return reply.code(201).send({ id, preferredAt: request.body.preferredAt });
   });
 

@@ -28,6 +28,8 @@ export const bookingSchema = z.object({
   timezone: z.string().nullable(),
   notes: z.string().nullable(),
   status: z.enum(BOOKING_STATUSES),
+  confirmationSentAt: z.iso.datetime().nullable(),
+  reminderSentAt: z.iso.datetime().nullable(),
   createdAt: z.iso.datetime(),
 });
 
