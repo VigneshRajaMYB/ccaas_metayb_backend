@@ -48,7 +48,7 @@ function invalidLinkError() {
  * The token is an encrypted product id; only public product fields are returned,
  * and answers only come from that product's own crawled website.
  */
-export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, rateLimit }) {
+export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, analytics, rateLimit }) {
   const products = createProductsRepo(db);
   const bookings = createBookingsRepo(db);
   const knowledge = createKnowledgeService({
@@ -180,6 +180,11 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, ra
       });
     }
 
+    const recordQuestion = (entry) =>
+      analytics
+        ?.recordQuestion({ channel: 'website_chat', question: request.body.question, productId: product.id, ...entry })
+        .catch((error) => request.log.warn({ err: error }, 'Could not record question analytics'));
+
     try {
       const { answer, matches } = await knowledge.ask({
         question: request.body.question,
@@ -187,6 +192,7 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, ra
         topK: 5,
         systemPrompt: WIDGET_SYSTEM_PROMPT,
       });
+      await recordQuestion({ matches, answerSnippet: answer });
 
       // Unique pages, best match first, with titles for friendly "Learn more" chips.
       const citations = [];
@@ -201,6 +207,8 @@ export async function demoRoutes(app, { db, demoLink, knowledgeClients, live, ra
       return { answer, citations };
     } catch (error) {
       request.log.error({ err: error, productId: product.id }, 'Website chatbot answer failed');
+      // The visitor still asked it and got no answer: keep it for review.
+      await recordQuestion({});
       // Don't expose upstream (Groq/embedding) error details to public visitors.
       throw Object.assign(new Error('The assistant could not answer right now. Please try again.'), {
         statusCode: 502,
