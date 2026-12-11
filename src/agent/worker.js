@@ -32,6 +32,8 @@ import { buildInstructions } from './instructions.js';
 
 const DATA_TOPIC = 'metamate';
 const VISITOR_RECONNECT_GRACE_MS = 30_000;
+// How long MetaMate waits (after its goodbye) for the specialist's connection, to brief them.
+const SPECIALIST_CONNECT_WAIT_MS = 8_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -471,33 +473,60 @@ export default defineAgent({
         .filter((line) => line.text)
         .slice(-12);
 
-    // A specialist joined: say goodbye, brief them, stop sharing and leave the call to the humans.
-    const handOver = async (human) => {
+    // The specialist who is taking over: as soon as the API says they accepted (their
+    // video may take a few seconds to connect), MetaMate says goodbye and leaves.
+    const specialistHere = () => [...room.remoteParticipants.values()].find(isHuman);
+    const waitForSpecialist = (ms) =>
+      new Promise((resolve) => {
+        const present = specialistHere();
+        if (present) return resolve(present);
+        const onJoin = (participant) => {
+          if (!isHuman(participant)) return;
+          clearTimeout(timer);
+          room.off('participantConnected', onJoin);
+          resolve(participant);
+        };
+        const timer = setTimeout(() => {
+          room.off('participantConnected', onJoin);
+          resolve(specialistHere() ?? null);
+        }, ms);
+        room.on('participantConnected', onJoin);
+      });
+
+    // Say goodbye, brief the specialist (only them), stop sharing and leave the call to the humans.
+    const handOver = async (specialistName) => {
       if (paused || ended) return;
       paused = true;
       humanRequested = true;
-      const name = human.name?.split(' ')[0] || 'My colleague';
+      logger.info({ sessionId }, 'Handing the call over to a specialist');
+      const name = specialistName?.split(' ')[0] || 'My colleague';
       const briefing = recentConversation(); // before the goodbye, so it isn't included
       session.interrupt();
       session.input.setAudioEnabled(false);
       try {
         const goodbye = session.say(
-          `${name} from our team is here now, so I'll hand you over. It was lovely talking with you!`,
+          `${name} from our team is joining now, so I'll hand you over. It was lovely talking with you!`,
           { allowInterruptions: false },
         );
         await Promise.race([goodbye.waitForPlayout(), new Promise((r) => setTimeout(r, 8000))]);
       } catch {
         // interrupted or closed
       }
-      await room.localParticipant
-        ?.publishData(encoder.encode(JSON.stringify({ type: 'handover_context', lines: briefing })), {
-          reliable: true,
-          topic: DATA_TOPIC,
-          destination_identities: [human.identity],
-        })
-        .catch(() => {});
       await share?.stop().catch(() => {});
       share = null;
+      // The briefing goes only to the specialist, so give their connection a moment.
+      const human = await waitForSpecialist(SPECIALIST_CONNECT_WAIT_MS);
+      if (human) {
+        await room.localParticipant
+          ?.publishData(encoder.encode(JSON.stringify({ type: 'handover_context', lines: briefing })), {
+            reliable: true,
+            topic: DATA_TOPIC,
+            destination_identities: [human.identity],
+          })
+          .catch(() => {});
+      } else {
+        logger.warn({ sessionId }, 'Specialist had not connected yet; leaving without briefing them');
+      }
       handedOver = true;
       await publish({ type: 'ai_left' });
       ctx.shutdown('handed over to a specialist');
@@ -508,7 +537,10 @@ export default defineAgent({
         clearTimeout(leaveTimer);
         leaveTimer = null;
       }
-      if (isHuman(participant)) handOver(participant);
+      if (isHuman(participant)) {
+        logger.info({ sessionId, identity: participant.identity }, 'Specialist connected');
+        handOver(participant.name);
+      }
     });
 
     room.on('dataReceived', (payload, participant, _kind, topic) => {
@@ -517,6 +549,11 @@ export default defineAgent({
       try {
         message = JSON.parse(decoder.decode(payload));
       } catch {
+        return;
+      }
+      if (message?.type === 'human_joining' && !participant) {
+        // Sent by the API the moment a specialist accepts the call.
+        handOver(message.name);
         return;
       }
       if (message?.type === 'human_requested' && !participant && !paused) {
