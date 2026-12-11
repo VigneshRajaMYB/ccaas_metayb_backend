@@ -7,6 +7,7 @@ const reportFilters = {
   channel: z.enum(QUESTION_CHANNELS).optional(),
   departmentId: z.coerce.number().int().positive().optional(),
   productId: z.uuid().optional(),
+  liveSessionId: z.uuid().optional(),
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
 };
@@ -59,4 +60,33 @@ export const summaryResponseSchema = z.object({
     unanswered: z.int(),
   })),
   recentNeedsReview: z.array(questionAnalyticsSchema),
+});
+
+export const listCallsQuerySchema = z.strictObject({
+  departmentId: reportFilters.departmentId,
+  productId: reportFilters.productId,
+  from: reportFilters.from,
+  to: reportFilters.to,
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+export const callAnalyticsSchema = z.object({
+  liveSessionId: z.uuid(),
+  productId: z.uuid().nullable(),
+  productName: z.string().nullable(),
+  visitorName: z.string().nullable(),
+  visitorEmail: z.string().nullable(),
+  status: z.string().nullable(),
+  startedAt: z.iso.datetime().nullable(),
+  endedAt: z.iso.datetime().nullable(),
+  questionCount: z.int(),
+  answered: z.int(),
+  needsReview: z.int(),
+  firstAskedAt: z.iso.datetime(),
+  lastAskedAt: z.iso.datetime(),
+});
+
+export const listCallsResponseSchema = z.object({
+  calls: z.array(callAnalyticsSchema),
 });
