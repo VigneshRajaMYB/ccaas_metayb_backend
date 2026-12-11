@@ -16,10 +16,11 @@ import { cli, defineAgent, llm, log, ServerOptions, voice } from '@livekit/agent
 import * as silero from '@livekit/agents-plugin-silero';
 import { z } from 'zod';
 import { createDbPool } from '../config/db.js';
-import { readAgentConfig } from '../config/livekit.js';
+import { readAgentConfig, readLiveKitConfig } from '../config/livekit.js';
 import { createEmbeddingsClient } from '../modules/knowledge/embeddings.client.js';
 import { createKnowledgeRepo } from '../modules/knowledge/knowledge.repo.js';
 import { createKnowledgeService } from '../modules/knowledge/knowledge.service.js';
+import { createLiveKitClient } from '../modules/live/livekit.client.js';
 import { createLiveRepo } from '../modules/live/live.repo.js';
 import { createProductsRepo } from '../modules/products/products.repo.js';
 import { createSiteBrowser } from './browser-share.js';
@@ -79,6 +80,8 @@ export default defineAgent({
       return;
     }
     const { pages } = await knowledge.getSourcePages(product.source_id);
+    // Loaded per call, so department changes apply without restarting the worker.
+    const departments = await liveRepo.listDepartments().catch(() => []);
 
     await ctx.connect();
     const room = ctx.room;
@@ -127,6 +130,34 @@ export default defineAgent({
         ?.publishData(encoder.encode(JSON.stringify(payload)), { reliable: true, topic: DATA_TOPIC })
         .catch(() => {});
 
+    // Ends the call for everyone: deleting the room disconnects the visitor (their page
+    // shows the "thanks" screen) and any specialist, then this job shuts down.
+    let ending = false;
+    const endCall = async (reason) => {
+      if (ending) return;
+      ending = true;
+      publish({ type: 'call_ended', by: 'agent' });
+      await liveRepo.markEnded(sessionId).catch((error) => logger.error({ err: error }, 'markEnded failed'));
+      try {
+        await createLiveKitClient(readLiveKitConfig()).deleteRoom(room.name);
+      } catch (error) {
+        logger.warn({ err: error, sessionId }, 'Could not delete LiveKit room');
+      }
+      ctx.shutdown(reason);
+    };
+
+    // end_call: hang up once the goodbye has finished playing (or right away if none comes).
+    let endRequested = false;
+    const requestEnd = () => {
+      if (endRequested) return;
+      endRequested = true;
+      const reason = 'visitor ended the call';
+      setTimeout(() => {
+        if (session?.agentState !== 'speaking') endCall(reason);
+      }, 4000);
+      setTimeout(() => endCall(reason), 20_000);
+    };
+
     // --- human handover state
     let humanRequested = call.status === 'human_requested' || call.status === 'human_joined';
     let paused = false;
@@ -147,14 +178,49 @@ export default defineAgent({
 
       request_human: llm.tool({
         description:
-          'Bring a human colleague from the team into this call. Use it when the visitor asks for a person, wants a quote, negotiation or account-specific help, or when you cannot answer.',
-        parameters: z.object({ reason: z.string().describe('Short reason, for the colleague') }),
-        execute: async ({ reason }) => {
+          'Bring a human colleague from the team into this call. Use it when the visitor asks for a person, wants a quote, negotiation or account-specific help, or when you cannot answer.' +
+          (departments.length ? ' Pick the team that fits the need best.' : ''),
+        parameters: z.object({
+          reason: z.string().describe('Short reason, for the colleague'),
+          ...(departments.length
+            ? {
+                department: z
+                  .enum(departments.map((d) => d.name))
+                  .optional()
+                  .describe('The team to route to, if one clearly fits; leave out if unsure'),
+              }
+            : {}),
+        }),
+        execute: async ({ reason, department }) => {
           if (humanRequested) return 'A colleague has already been asked to join. Tell the visitor they are on the way.';
+          const team = departments.find((d) => d.name === department) ?? null;
+          if (!(await liveRepo.requestHuman(sessionId, reason.slice(0, 300), team?.id ?? null))) {
+            return 'A colleague is already in or on the way to this call.';
+          }
           humanRequested = true;
-          await liveRepo.requestHuman(sessionId, reason.slice(0, 500));
           publish({ type: 'human_requested', reason, by: 'agent' });
-          return 'A colleague has been notified and will join shortly. Tell the visitor, and keep helping until they arrive.';
+
+          const ready = await liveRepo.countReadyAgents(team?.id ?? null).catch(() => null);
+          const label = team ? `someone from ${team.name.toLowerCase()}` : 'a colleague';
+          if (!ready) return `The team has been notified. Tell the visitor ${label} will join shortly, and keep helping until they arrive.`;
+          if (team && ready.inDepartment > 0) {
+            return `${label} is available and has been alerted. Tell the visitor they will join in a moment, and keep helping until they arrive.`;
+          }
+          if (ready.total > 0) {
+            return `Nobody from that team is free right now, so the available colleagues have been alerted instead. Tell the visitor a colleague will join shortly, and keep helping until they arrive.`;
+          }
+          return 'The team has been notified, but nobody is available this very moment. Tell the visitor honestly that a colleague will join as soon as one is free, keep helping meanwhile, and offer to schedule a follow-up demo if they would rather not wait.';
+        },
+      }),
+
+      end_call: llm.tool({
+        description:
+          'End the call. Use it when the visitor wants to finish (for example "end the call", "hang up", "bye", "that is all, thanks"). Say a short goodbye in the same turn, before calling it.',
+        parameters: z.object({}),
+        execute: async (_args, { ctx: run }) => {
+          await run.waitForPlayout().catch(() => {});
+          requestEnd();
+          return 'The call will hang up as soon as you finish speaking. If you have not said goodbye yet, say one short warm goodbye now (a few words); otherwise say nothing.';
         },
       }),
     };
@@ -162,8 +228,9 @@ export default defineAgent({
     const describe = (result) =>
       [
         `Now showing: ${result.title} (${result.url})`,
-        result.headings.length ? `Headings: ${result.headings.join(' | ')}` : '',
+        result.headings.length ? `Sections on this page: ${result.headings.join(' | ')}` : '',
         result.links.length ? `Links on this page:\n${result.links.join('\n')}` : '',
+        'To talk about any of these sections, call show_section first so the visitor sees it while you explain.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -201,20 +268,25 @@ export default defineAgent({
             const browser = await sharePromise;
             if (!browser) return UNAVAILABLE;
             await browser.show();
-            await browser.scroll(direction);
-            return `Scrolled ${direction}.`;
+            const result = await browser.scroll(direction);
+            if (!result.ok) return result.error;
+            const edge = result.atBottom ? ' This is the bottom of the page.' : result.atTop ? ' This is the top of the page.' : '';
+            return `Scrolled ${direction}.${edge}\nOn screen now:\n${result.visible}\nExplain what is on screen now.`;
           },
         }),
-        highlight_text: llm.tool({
+        show_section: llm.tool({
           description:
-            'Scroll to a short piece of text visible on the current page (a heading, button or phrase) and outline it, to point at what you are explaining.',
-          parameters: z.object({ text: z.string().min(2).max(120) }),
-          execute: async ({ text }) => {
+            'Scroll the shared website to a section, tab or heading about a topic, open it if it is a tab, and outline it. Call it BEFORE you explain that part, so what the visitor sees matches what you say.',
+          parameters: z.object({
+            topic: z.string().min(2).max(120).describe('The section heading or topic, e.g. "Supply Chain" or "Industries"'),
+          }),
+          execute: async ({ topic }) => {
             const browser = await sharePromise;
             if (!browser) return UNAVAILABLE;
             await browser.show();
-            const result = await browser.highlight(text);
-            return result.ok ? `Highlighted "${text}".` : result.error;
+            const result = await browser.showSection(topic);
+            if (!result.ok) return result.error;
+            return `Now showing the "${result.section}" section.\nOn screen now:\n${result.visible}\nExplain this, briefly, in your own words.`;
           },
         }),
         stop_sharing: llm.tool({
@@ -237,6 +309,7 @@ export default defineAgent({
         websiteUrl: product.website_url,
         visitorName: call.visitor_name,
         pages,
+        departments,
         canShareScreen: config.screenShare,
       }),
       tools,
@@ -265,13 +338,26 @@ export default defineAgent({
       },
     });
 
+    session.on(voice.AgentSessionEventTypes.AgentStateChanged, (event) => {
+      if (endRequested && event.oldState === 'speaking' && event.newState !== 'speaking') {
+        setTimeout(() => endCall('visitor ended the call'), 500);
+      }
+    });
+
     // --- visitor presence: allow a refresh/reconnect before ending the call
     let leaveTimer = null;
     room.on('participantDisconnected', (participant) => {
       if (participant.identity === visitorIdentity) {
         leaveTimer = setTimeout(() => ctx.shutdown('visitor left'), VISITOR_RECONNECT_GRACE_MS);
-      } else if (isHuman(participant) && paused) {
-        resume('Your colleague has left the call. Tell the visitor you are back and ask what else they would like to see.');
+      } else if (isHuman(participant)) {
+        // Frees the specialist for other calls; the call is the AI's again.
+        liveRepo
+          .markHumanLeft(sessionId, participant.identity.slice('human-'.length))
+          .catch((error) => logger.warn({ err: error }, 'markHumanLeft failed'));
+        humanRequested = false;
+        if (paused) {
+          resume('Your colleague has left the call. Tell the visitor you are back and ask what else they would like to see.');
+        }
       }
     });
 

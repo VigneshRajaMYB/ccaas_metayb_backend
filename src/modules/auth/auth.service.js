@@ -11,6 +11,7 @@ function authUser(user, { role, department }) {
     roleId: role?.id ?? null,
     department: department?.name ?? null,
     departmentId: department?.id ?? null,
+    agentStatus: user.agent_status ?? 'offline',
   };
 }
 
@@ -36,7 +37,14 @@ export function createAuthService(repo) {
       if (!user || !passwordMatches) {
         throw Object.assign(new Error('Invalid email or password'), { statusCode: 401 });
       }
-      return authUser(user, await repo.findUserAccess(user.id));
+      // Every sign-in starts unavailable for live calls until the specialist picks "ready".
+      await repo.setAgentStatus(user.id, 'offline');
+      return authUser({ ...user, agent_status: 'offline' }, await repo.findUserAccess(user.id));
+    },
+
+    async setAgentStatus(userId, status) {
+      await repo.setAgentStatus(userId, status);
+      return { agentStatus: status };
     },
 
     async getProfile(userId) {
@@ -45,8 +53,9 @@ export function createAuthService(repo) {
       return authUser(user, await repo.findUserAccess(user.id));
     },
 
-    async logout({ jti, expiresAt, refreshJti }) {
+    async logout({ userId, jti, expiresAt, refreshJti }) {
       await repo.revokeToken({ jti, expiresAt });
+      if (userId) await repo.setAgentStatus(userId, 'offline');
       if (refreshJti) await repo.revokeRefreshToken(refreshJti);
     },
 
