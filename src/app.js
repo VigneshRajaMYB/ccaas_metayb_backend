@@ -18,7 +18,12 @@ import { createAuthRepo } from "./modules/auth/auth.repo.js";
 import { authRoutes } from "./modules/auth/auth.routes.js";
 import { agentsRoutes } from "./modules/agents/agents.routes.js";
 import { knowledgeRoutes } from "./modules/knowledge/knowledge.routes.js";
+import { readMailConfig } from "./config/mail.js";
 import { bookingsRoutes } from "./modules/bookings/bookings.routes.js";
+import { createBookingsRepo } from "./modules/bookings/bookings.repo.js";
+import { createBookingMailer } from "./modules/bookings/booking-mailer.js";
+import { createBookingScheduler } from "./modules/bookings/booking-scheduler.js";
+import { createMailtrapClient } from "./modules/bookings/mailtrap.client.js";
 import { demoRoutes } from "./modules/demo/demo.routes.js";
 import { createDemoLinkCipher, createTextCipher } from "./modules/demo/demo-link.js";
 import { readLiveKitConfig } from "./config/livekit.js";
@@ -52,6 +57,9 @@ export function buildApp({
   maxLiveDemos = 3,
   maxCallMinutes = 12,
   livekit: livekitOverride,
+  mailConfig: mailConfigOverride,
+  mailClient: mailClientOverride,
+  enableBookingScheduler = true,
 }) {
   // trustProxy makes request.ip the real client IP behind a proxy (e.g. Render).
   const app = Fastify({ logger, trustProxy });
@@ -204,6 +212,28 @@ export function buildApp({
     demoLink,
     demoAuthCipher,
   });
+  const mailConfig = mailConfigOverride ?? readMailConfig();
+  const mailClient =
+    mailClientOverride ??
+    (mailConfig.enabled
+      ? createMailtrapClient({
+          apiToken: mailConfig.apiToken,
+          mode: mailConfig.mode,
+          inboxId: mailConfig.inboxId,
+          fromEmail: mailConfig.fromEmail,
+          fromName: mailConfig.fromName,
+        })
+      : null);
+  const bookingMailer = mailClient
+    ? createBookingMailer({
+        mailClient,
+        demoLink,
+        publicAppUrl: mailConfig.publicAppUrl,
+        reminderLeadMinutes: mailConfig.reminderLeadMinutes,
+        logger: app.log,
+      })
+    : null;
+
   app.register(bookingsRoutes, { prefix: "/api/bookings", db });
   app.register(demoRoutes, {
     prefix: "/api/demo",
@@ -212,8 +242,22 @@ export function buildApp({
     knowledgeClients,
     live,
     analytics,
+    bookingMailer,
     rateLimit: rateLimitConfig,
   });
+
+  if (bookingMailer && enableBookingScheduler) {
+    const bookingScheduler = createBookingScheduler({
+      bookingsRepo: createBookingsRepo(db),
+      mailer: bookingMailer,
+      leadMinutes: mailConfig.reminderLeadMinutes,
+      logger: app.log,
+    });
+    app.addHook("onReady", async () => {
+      bookingScheduler.start();
+    });
+    app.addHook("onClose", async () => bookingScheduler.stop());
+  }
   const liveEvents = createLiveEvents({ db, logger: app.log });
   app.addHook("onReady", async () => {
     liveEvents.start();
