@@ -16,7 +16,16 @@ const displayNameFromEmail = (email) =>
  * Live demo calls: start a room with the AI agent, human handover, and ending calls.
  * `getLiveKit` is lazy so the API still runs when LiveKit isn't configured.
  */
-export function createLiveService({ repo, getLiveKit, sessionLink, maxLiveDemos, analytics, logger }) {
+export function createLiveService({
+  repo,
+  getLiveKit,
+  sessionLink,
+  productLink,
+  maxLiveDemos,
+  analytics,
+  maxCallMinutes = 12,
+  logger,
+}) {
   const notify = async (roomName, payload) => {
     try {
       await getLiveKit().sendData(roomName, payload);

@@ -218,7 +218,9 @@ export function buildApp({
   app.addHook("onReady", async () => {
     liveEvents.start();
   });
-  app.addHook("onClose", async () => liveEvents.close());
+  // preClose: release the LISTEN connection and close sockets before the server and the
+  // database pool shut down (pool.end() waits forever for a client still checked out).
+  app.addHook("preClose", async () => liveEvents.close());
 
   app.register(liveSessionsRoutes, {
     prefix: "/api/live-sessions",
