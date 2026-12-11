@@ -6,6 +6,12 @@ function formatProduct(row, demoLink) {
     name: row.name,
     description: row.description ?? null,
     websiteUrl: row.website_url,
+    demoAuth: {
+      requiresAuth: Boolean(row.demo_auth_required),
+      loginUrl: row.demo_login_url ?? null,
+      email: row.demo_auth_email ?? null,
+      hasPassword: Boolean(row.demo_auth_password_encrypted),
+    },
     createdBy: row.created_by ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -31,11 +37,55 @@ function notFoundError() {
   return Object.assign(new Error('Product not found'), { statusCode: 404 });
 }
 
+function badRequestError(message) {
+  return Object.assign(new Error(message), { statusCode: 400 });
+}
+
+function resolveDemoAuthFields(demoAuth, { existingRow = null, demoAuthCipher } = {}) {
+  if (!demoAuth) return {};
+  if (!demoAuth.requiresAuth) {
+    return {
+      demoAuthRequired: false,
+      demoLoginUrl: null,
+      demoAuthEmail: null,
+      demoAuthPasswordEncrypted: null,
+    };
+  }
+
+  const email = demoAuth.email?.trim() || existingRow?.demo_auth_email || null;
+  if (!email) {
+    throw badRequestError('Test email or username is required when demo authentication is enabled');
+  }
+
+  let encryptedPassword = existingRow?.demo_auth_password_encrypted ?? null;
+  if (demoAuth.password) {
+    if (!demoAuthCipher) {
+      throw new Error('demoAuthCipher is required to store encrypted demo credentials');
+    }
+    encryptedPassword = demoAuthCipher.encryptText(demoAuth.password);
+  }
+  if (!encryptedPassword) {
+    throw badRequestError('Test password is required when demo authentication is enabled');
+  }
+
+  const loginUrl =
+    demoAuth.loginUrl !== undefined
+      ? demoAuth.loginUrl || null
+      : (existingRow?.demo_login_url ?? null);
+
+  return {
+    demoAuthRequired: true,
+    demoLoginUrl: loginUrl,
+    demoAuthEmail: email,
+    demoAuthPasswordEncrypted: encryptedPassword,
+  };
+}
+
 /**
  * Create the products service. Creating or re-crawling a product crawls its
  * website through the knowledge service and links the resulting source.
  */
-export function createProductsService({ repo, knowledge, demoLink, logger }) {
+export function createProductsService({ repo, knowledge, demoLink, demoAuthCipher, logger }) {
   async function crawlAndLink(productId, { url, createdBy, maxPages, maxDepth }) {
     try {
       const source = await knowledge.crawlAndEmbed({ url, createdBy, maxPages, maxDepth });
@@ -65,12 +115,19 @@ export function createProductsService({ repo, knowledge, demoLink, logger }) {
 
     get,
 
-    async create({ name, description, websiteUrl, maxPages = 50, maxDepth = 2, createdBy }) {
+    async create({ name, description, websiteUrl, maxPages = 50, maxDepth = 2, demoAuth, createdBy }) {
       if (await repo.nameExists(name)) throw duplicateNameError(name);
+      const authFields = resolveDemoAuthFields(demoAuth, { demoAuthCipher });
 
       let created;
       try {
-        created = await repo.createProduct({ name, description, websiteUrl, createdBy });
+        created = await repo.createProduct({
+          name,
+          description,
+          websiteUrl,
+          createdBy,
+          ...authFields,
+        });
       } catch (error) {
         if (error?.code === PG_UNIQUE_VIOLATION || error?.cause?.code === PG_UNIQUE_VIOLATION) {
           throw duplicateNameError(name);
@@ -80,6 +137,36 @@ export function createProductsService({ repo, knowledge, demoLink, logger }) {
 
       await crawlAndLink(created.id, { url: websiteUrl, createdBy, maxPages, maxDepth });
       return get(created.id);
+    },
+
+    async update(id, { name, description, websiteUrl, demoAuth }) {
+      const existing = await repo.getProductById(id);
+      if (!existing) throw notFoundError();
+
+      if (name !== undefined && (await repo.nameExists(name, id))) {
+        throw duplicateNameError(name);
+      }
+
+      const authFields = resolveDemoAuthFields(demoAuth, {
+        existingRow: existing,
+        demoAuthCipher,
+      });
+
+      try {
+        await repo.updateProduct(id, {
+          name,
+          description,
+          websiteUrl,
+          ...authFields,
+        });
+      } catch (error) {
+        if (error?.code === PG_UNIQUE_VIOLATION || error?.cause?.code === PG_UNIQUE_VIOLATION) {
+          throw duplicateNameError(name);
+        }
+        throw error;
+      }
+
+      return get(id);
     },
 
     async recrawl(id, { createdBy } = {}) {
