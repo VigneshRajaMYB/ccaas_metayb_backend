@@ -207,12 +207,7 @@ export function createLiveService({
     async joinAsHuman(id, user) {
       const session = await getActive(id);
       const name = displayNameFromEmail(user.email);
-
-      if (!(await repo.markHumanJoined(id, user.id))) {
-        const latest = await repo.getById(id);
-        if (latest?.status === 'ended') throw httpError(409, 'This call has already ended');
-        throw httpError(409, 'Another specialist has already taken this call');
-      }
+      // The call link first: if it can't be made, nothing has been claimed yet.
       const token = await getLiveKit().createToken({
         roomName: session.room_name,
         identity: `human-${user.id}`,
@@ -220,13 +215,28 @@ export function createLiveService({
         metadata: { role: 'human' },
         role: 'human',
       });
-      await notify(session.room_name, { type: 'human_joining', name });
 
-      return {
-        livekitUrl: getLiveKit().wsUrl,
-        participantToken: token,
-        session: formatLiveSession(await repo.getById(id)),
-      };
+      if (!(await repo.markHumanJoined(id, user.id))) {
+        const latest = await repo.getById(id);
+        if (latest?.status === 'ended') throw httpError(409, 'This call has already ended');
+        throw httpError(409, 'Another specialist has already taken this call');
+      }
+      logger?.info({ sessionId: id, userId: user.id }, 'Specialist claimed the call');
+
+      try {
+        // Tells MetaMate (it hands over and leaves) and the visitor ("… is joining").
+        await notify(session.room_name, { type: 'human_joining', name });
+        return {
+          livekitUrl: getLiveKit().wsUrl,
+          participantToken: token,
+          session: formatLiveSession(await repo.getById(id)),
+        };
+      } catch (error) {
+        // They never got the call link: put the call back in the queue so it can be taken again.
+        logger?.error({ err: error, sessionId: id }, 'Join failed after claiming the call; releasing it');
+        await repo.releaseHumanClaim(id, user.id).catch(() => {});
+        throw httpError(503, 'Could not open the call. Please try again.');
+      }
     },
 
     async endSession(id) {

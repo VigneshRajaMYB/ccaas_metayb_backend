@@ -170,6 +170,21 @@ export function createLiveRepo(db, { staleAfterMs = DEFAULT_STALE_AFTER_MS } = {
       return updated.length > 0;
     },
 
+    /**
+     * Undo a claim whose join failed before the specialist got their call link, so the
+     * call goes back to the queue instead of looking "taken" by someone who isn't there.
+     */
+    async releaseHumanClaim(id, userId) {
+      await orm
+        .update(liveSessions)
+        .set({ status: 'human_requested', human_agent_id: null, human_joined_at: null, human_last_seen_at: null })
+        .where(and(
+          eq(liveSessions.id, id),
+          eq(liveSessions.status, 'human_joined'),
+          eq(liveSessions.human_agent_id, userId),
+        ));
+    },
+
     /** The specialist's call page is still open. False if it isn't their call (or it ended). */
     async touchHuman(id, userId) {
       const updated = await orm

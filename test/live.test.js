@@ -6,7 +6,7 @@ import { createLiveService } from '../src/modules/live/live.service.js';
 const SECRET = 'test-demo-link-secret-at-least-32-chars';
 const PRODUCT = { id: 'p1', name: 'Acme', source_status: 'completed' };
 
-function setup({ live = 0, failRoom = false, abandoned = [], liveRooms = [], previous = [] } = {}) {
+function setup({ live = 0, failRoom = false, abandoned = [], liveRooms = [], previous = [], failToken = false, failAfterClaim = false } = {}) {
   const rows = new Map();
   const calls = [];
   const old = new Date(Date.now() - 10 * 60 * 1000);
@@ -21,7 +21,10 @@ function setup({ live = 0, failRoom = false, abandoned = [], liveRooms = [], pre
       rows.set(id, { id, product_id: productId, product_name: 'Acme', room_name: `demo-${id}`, visitor_name: visitorName, status: 'active', started_at: new Date() });
       return { id, roomName: `demo-${id}` };
     },
-    async getById(id) { return rows.get(id) ?? null; },
+    async getById(id) {
+      if (failAfterClaim && rows.get(id)?.status === 'human_joined') throw new Error('db hiccup');
+      return rows.get(id) ?? null;
+    },
     async requestHuman(id, reason, departmentId = null) {
       const row = rows.get(id);
       if (row?.status !== 'active') return false;
@@ -36,6 +39,10 @@ function setup({ live = 0, failRoom = false, abandoned = [], liveRooms = [], pre
       return true;
     },
     async listDepartments() { return [{ id: 1, name: 'SALES' }, { id: 2, name: 'FINANCE' }]; },
+    async releaseHumanClaim(id, userId) {
+      const row = rows.get(id);
+      if (row?.status === 'human_joined' && row.human_agent_id === userId) Object.assign(row, { status: 'human_requested', human_agent_id: null });
+    },
     async touchHuman(id, userId) { const row = rows.get(id); return row?.status === 'human_joined' && row.human_agent_id === userId; },
     async touchAgent(userId) { calls.push(['touch', userId]); },
     async listIncomingForAgent(userId) {
@@ -49,7 +56,7 @@ function setup({ live = 0, failRoom = false, abandoned = [], liveRooms = [], pre
     wsUrl: 'wss://example.livekit.cloud',
     async createRoom(name) { if (failRoom) throw new Error('boom'); calls.push(['createRoom', name]); },
     async dispatchAgent(room, meta) { calls.push(['dispatch', room, meta]); },
-    async createToken(opts) { calls.push(['token', opts]); return `jwt-${opts.identity}`; },
+    async createToken(opts) { if (failToken && opts.role === 'human') throw new Error('bad key'); calls.push(['token', opts]); return `jwt-${opts.identity}`; },
     async sendData(room, payload) { calls.push(['data', room, payload]); },
     async deleteRoom(room) { calls.push(['deleteRoom', room]); },
     async listRooms(names) {
@@ -263,4 +270,27 @@ test('only the specialist in the call can send its heartbeat', async () => {
   Object.assign(rows.get(id), { status: 'human_joined', human_agent_id: 'u1' });
   await service.heartbeat(id, 'u1');
   await assert.rejects(service.heartbeat(id, 'u2'), (e) => e.statusCode === 409);
+});
+
+test('a failed join never leaves the call stuck as taken', async () => {
+  const id = '3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e';
+
+  // The call link can't be made: nothing is claimed.
+  const noToken = setup({ failToken: true });
+  await noToken.service.startSession({ product: PRODUCT, visitorName: 'A' });
+  await noToken.service.requestHuman(id, "talk to a person");
+  await assert.rejects(noToken.service.joinAsHuman(id, { id: 'u1', email: 'one@metayb.ai' }));
+  assert.equal(noToken.rows.get(id).status, 'human_requested');
+  assert.ok(!noToken.calls.some((c) => c[0] === 'data' && c[2].type === 'human_joining'));
+
+  // Something fails after the claim: the claim is released, so it can be taken again.
+  const afterClaim = setup({ failAfterClaim: true });
+  await afterClaim.service.startSession({ product: PRODUCT, visitorName: 'A' });
+  await afterClaim.service.requestHuman(id, "talk to a person");
+  await assert.rejects(
+    afterClaim.service.joinAsHuman(id, { id: 'u1', email: 'one@metayb.ai' }),
+    (e) => e.statusCode === 503,
+  );
+  assert.equal(afterClaim.rows.get(id).status, 'human_requested');
+  assert.equal(afterClaim.rows.get(id).human_agent_id, null);
 });
